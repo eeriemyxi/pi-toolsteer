@@ -1,6 +1,6 @@
 {
   "name": "pi-toolsteer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Steers Pi's model away from shell commands that a built-in tool does better",
   "keywords": [
     "pi-package",
@@ -29,7 +29,9 @@
     "LICENSE"
   ],
   "pi": {
-    "extensions": ["./src/index.ts"],
+    "extensions": [
+      "./src/index.ts"
+    ],
     "image": "https://raw.githubusercontent.com/eeriemyxi/pi-toolsteer/main/assets/demo.gif"
   },
   "peerDependencies": {
