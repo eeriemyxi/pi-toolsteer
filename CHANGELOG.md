@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.2]
+
+- Replace em dashes in the README and in correction text with plain hyphens.
+- Add `AGENTS.md` with commit and release rules.
+
 ## [0.1.0]
 
 - First published release, as `pi-toolsteer` (renamed from `pi-tool-discipline`).
