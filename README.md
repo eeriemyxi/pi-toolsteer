@@ -21,11 +21,11 @@ bash → cat package.json
 A compound command gets one note listing each tool it should have used:
 
 ```text
-[pi-toolsteer] This ran, but 2 built-in tools do these jobs better — use them next time:
+[pi-toolsteer] This ran, but 2 built-in tools do these jobs better - use them next time:
 - `read` (rule read-file): cat main.ts
 - `edit` (rule edit-sed): sed -i 's/a/b/' main.ts
 `read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).
-`edit` takes `path` and `edits: [{ oldText, newText }]` — several disjoint edits in one call, each `oldText` an exact, unique match.
+`edit` takes `path` and `edits: [{ oldText, newText }]` - several disjoint edits in one call, each `oldText` an exact, unique match.
 ```
 
 ## Modes
@@ -48,7 +48,7 @@ Instead of: cat package.json
 
 ## Install
 
-As a Pi package — the source is recorded in `~/.pi/agent/settings.json`, fetched on start, and reconciled on `/reload`:
+As a Pi package - the source is recorded in `~/.pi/agent/settings.json`, fetched on start, and reconciled on `/reload`:
 
 ```bash
 pi install npm:pi-toolsteer
@@ -68,14 +68,14 @@ Try it for one run without touching your settings (append `@<version-or-tag>` to
 pi -e npm:pi-toolsteer
 ```
 
-Or clone it into Pi's global extensions folder, the better choice if you want to edit rules locally — it loads as a plain extension and `/reload` picks up your changes:
+Or clone it into Pi's global extensions folder, the better choice if you want to edit rules locally - it loads as a plain extension and `/reload` picks up your changes:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions
 git clone https://github.com/eeriemyxi/pi-toolsteer ~/.pi/agent/extensions/pi-toolsteer
 ```
 
-`package.json` declares `pi.extensions: ["./src/index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies, and discovery is one level deep, so only the manifest-declared entry is picked up — the modules under `src/` are loaded through it.
+`package.json` declares `pi.extensions: ["./src/index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies, and discovery is one level deep, so only the manifest-declared entry is picked up - the modules under `src/` are loaded through it.
 
 ## Built-in rules
 

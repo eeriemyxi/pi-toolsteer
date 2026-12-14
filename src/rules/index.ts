@@ -36,7 +36,7 @@ export const TOOL_HINTS: Record<string, string> = {
 	grep: "`grep` takes `pattern` plus optional `path`, `include` and `ignoreCase`; it reports file, line and match so the user can jump to it.",
 	find: "`find` takes a glob `pattern` plus optional `path`.",
 	ls: "`ls` takes `path` plus optional `ignore` globs.",
-	edit: "`edit` takes `path` and `edits: [{ oldText, newText }]` — several disjoint edits in one call, each `oldText` an exact, unique match.",
+	edit: "`edit` takes `path` and `edits: [{ oldText, newText }]` - several disjoint edits in one call, each `oldText` an exact, unique match.",
 	write: "`write` takes `path` and `content` and replaces the whole file; use `edit` for targeted changes.",
 };
 

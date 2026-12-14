@@ -255,7 +255,7 @@ export function formatSteerNote(
 
 	const lines = [
 		`[pi-toolsteer] This ran, but ${violations.length} built-in tools do these jobs ` +
-			`better — use them next time:`,
+			`better - use them next time:`,
 	];
 	for (const item of violations) lines.push(`- \`${item.tool}\` (rule ${item.ruleId}): ${summarize(item.candidate)}`);
 	for (const item of violations) if (item.detail) lines.push(item.detail);
