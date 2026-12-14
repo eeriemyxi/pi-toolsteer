@@ -1,24 +1,24 @@
 /**
- * pi-tool-discipline — a port of Oh My Pi's bash interceptor to Pi.
+ * pi-toolsteer — a port of Oh My Pi's bash interceptor to Pi.
  *
  * Shell calls that duplicate a built-in tool are blocked from the `tool_call` event, so the
  * model gets a tool error naming the tool it should have called. Rules come from
- * `~/.pi/agent/tool-discipline.json` and (when trusted) `.pi/tool-discipline.json`.
+ * `~/.pi/agent/toolsteer.json` and (when trusted) `.pi/toolsteer.json`.
  *
- * Commands: `/tool-discipline [status|on|off|toggle|rules|reload|test <command>]`.
+ * Commands: `/toolsteer [status|on|off|toggle|rules|reload|test <command>]`.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type DisciplineConfig, type LoadedConfig, loadConfig, saveGlobalConfig } from "./config.ts";
+import { type ToolsteerConfig, type LoadedConfig, loadConfig, saveGlobalConfig } from "./config.ts";
 import { findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker, type Violation } from "./matcher/index.ts";
 import { type Rule, SCRIPT_RULES, scriptAdvice, TOOL_HINTS } from "./rules/index.ts";
 
-const STATUS_KEY = "pi-tool-discipline";
+const STATUS_KEY = "pi-toolsteer";
 
 /** Built from the enabled rules and the active tool set, so it never names a tool that is off. */
 function buildNudge(
 	rules: readonly Rule[],
 	activeTools: readonly string[],
-	options: { mode: DisciplineConfig["mode"]; allowMarker: string | null; vetoHint: boolean },
+	options: { mode: ToolsteerConfig["mode"]; allowMarker: string | null; vetoHint: boolean },
 ): string | undefined {
 	const seen = new Set<string>();
 	const bullets: string[] = [];
@@ -39,7 +39,7 @@ function buildNudge(
 				: "still run; the user is told which tool would have been better";
 
 	const lines = [
-		"## Tool discipline",
+		"## Tool steering",
 		`Shell commands that duplicate a built-in tool ${consequence}:`,
 		...bullets,
 		"For a one-off change prefer the built-in tool — it leaves a reviewable diff.",
@@ -59,7 +59,7 @@ function buildNudge(
  * Steering must not become "static tools only": a bulk rename or a regex sweep over many files is
  * genuinely cheaper as a script, so rewrite rules close with how to do that on purpose.
  */
-function scriptFooter(config: DisciplineConfig, violations: readonly Violation[]): string | undefined {
+function scriptFooter(config: ToolsteerConfig, violations: readonly Violation[]): string | undefined {
 	if (!config.vetoHint) return undefined;
 	if (!violations.some((violation) => SCRIPT_RULES.has(violation.ruleId))) return undefined;
 	return scriptAdvice(config.allowMarker);
@@ -79,7 +79,7 @@ interface Stats {
 	bypassed: Bypass[];
 }
 
-export default function piToolDiscipline(pi: ExtensionAPI): void {
+export default function piToolSteer(pi: ExtensionAPI): void {
 	let loaded: LoadedConfig = loadConfig(process.cwd(), false);
 	const stats: Stats = { flagged: 0, blocked: 0, allowed: 0, byRule: new Map(), bypassed: [] };
 	/**
@@ -102,7 +102,7 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 		if (!loaded.config.notify || !ctx.hasUI) return;
 		const verb = loaded.config.mode === "block" ? "blocked" : "steered";
 		const rules = violations.map((item) => `${item.ruleId} → ${item.tool}`).join(", ");
-		ctx.ui.notify(`pi-tool-discipline: ${verb} ${rules}`, "warning");
+		ctx.ui.notify(`pi-toolsteer: ${verb} ${rules}`, "warning");
 	};
 
 	/** A rule whose tool is inactive never fires; add those tools to the declared set. */
@@ -123,13 +123,13 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 		const activated = ensureSuggestedTools();
 		renderStatus(ctx);
 		if (ctx.hasUI && activated.length > 0) {
-			ctx.ui.notify(`pi-tool-discipline: activated ${activated.join(", ")} so their rules can fire`, "info");
+			ctx.ui.notify(`pi-toolsteer: activated ${activated.join(", ")} so their rules can fire`, "info");
 		}
 		if (ctx.hasUI) {
-			for (const warning of loaded.warnings) ctx.ui.notify(`pi-tool-discipline: ${warning}`, "warning");
+			for (const warning of loaded.warnings) ctx.ui.notify(`pi-toolsteer: ${warning}`, "warning");
 			const invalid = loaded.files.filter((file) => file.state === "invalid");
 			for (const file of invalid) {
-				ctx.ui.notify(`pi-tool-discipline: ignoring ${file.path}: ${file.error ?? "invalid JSON"}`, "warning");
+				ctx.ui.notify(`pi-toolsteer: ignoring ${file.path}: ${file.error ?? "invalid JSON"}`, "warning");
 			}
 		}
 	});
@@ -152,7 +152,7 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		const config: DisciplineConfig = loaded.config;
+		const config: ToolsteerConfig = loaded.config;
 		if (!config.enabled || !config.tools.includes(event.toolName)) return;
 
 		const input = event.input as { command?: unknown };
@@ -169,8 +169,8 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 			if (config.notifyBypass && ctx.hasUI) {
 				ctx.ui.notify(
 					bypass.reason
-						? `pi-tool-discipline: allowed by marker — ${bypass.reason}`
-						: "pi-tool-discipline: allowed by marker, no reason given",
+						? `pi-toolsteer: allowed by marker — ${bypass.reason}`
+						: "pi-toolsteer: allowed by marker, no reason given",
 					"info",
 				);
 			}
@@ -223,7 +223,7 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 		};
 	});
 
-	pi.registerCommand("tool-discipline", {
+	pi.registerCommand("toolsteer", {
 		description: "Bash interceptor: status | on | off | toggle | mode <steer|warn|block> | rules | reload | test <command>",
 		getArgumentCompletions: (prefix) => {
 			const items = [
@@ -255,25 +255,25 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 					loaded.config.enabled = enabled;
 					renderStatus(ctx);
 					if (saved.error) {
-						ctx.ui.notify(`pi-tool-discipline: could not write ${saved.path}: ${saved.error}`, "error");
+						ctx.ui.notify(`pi-toolsteer: could not write ${saved.path}: ${saved.error}`, "error");
 						return;
 					}
-					ctx.ui.notify(`pi-tool-discipline: ${enabled ? "enabled" : "disabled"} (saved to ${saved.path})`, "info");
+					ctx.ui.notify(`pi-toolsteer: ${enabled ? "enabled" : "disabled"} (saved to ${saved.path})`, "info");
 					return;
 				}
 				case "mode": {
 					const mode = rest[0];
 					if (mode !== "steer" && mode !== "warn" && mode !== "block") {
-						ctx.ui.notify("pi-tool-discipline: usage — /tool-discipline mode steer|warn|block", "warning");
+						ctx.ui.notify("pi-toolsteer: usage — /toolsteer mode steer|warn|block", "warning");
 						return;
 					}
 					const saved = saveGlobalConfig({ mode });
 					loaded.config.mode = mode;
 					if (saved.error) {
-						ctx.ui.notify(`pi-tool-discipline: could not write ${saved.path}: ${saved.error}`, "error");
+						ctx.ui.notify(`pi-toolsteer: could not write ${saved.path}: ${saved.error}`, "error");
 						return;
 					}
-					ctx.ui.notify(`pi-tool-discipline: mode ${mode} (saved to ${saved.path})`, "info");
+					ctx.ui.notify(`pi-toolsteer: mode ${mode} (saved to ${saved.path})`, "info");
 					return;
 				}
 				case "rules":
@@ -281,14 +281,14 @@ export default function piToolDiscipline(pi: ExtensionAPI): void {
 					return;
 				case "reload":
 					ctx.ui.notify(
-						`pi-tool-discipline: reloaded ${loaded.rules.length} rules from ${describeFiles(loaded)}`,
+						`pi-toolsteer: reloaded ${loaded.rules.length} rules from ${describeFiles(loaded)}`,
 						"info",
 					);
 					return;
 				case "test": {
 					const command = trimmed.slice(sub.length).trim();
 					if (!command) {
-						ctx.ui.notify("pi-tool-discipline: usage — /tool-discipline test cat package.json", "warning");
+						ctx.ui.notify("pi-toolsteer: usage — /toolsteer test cat package.json", "warning");
 						return;
 					}
 					ctx.ui.notify(describeTest(command, loaded, pi.getActiveTools()), "info");
@@ -310,7 +310,7 @@ function describeStatus(loaded: LoadedConfig, stats: Stats, activeTools: readonl
 	const config = loaded.config;
 	const flagged = [...stats.byRule.entries()].sort((a, b) => b[1] - a[1]);
 	const lines = [
-		`pi-tool-discipline: ${config.enabled ? "ON" : "OFF"} (mode=${config.mode}, ${loaded.rules.length} rules)`,
+		`pi-toolsteer: ${config.enabled ? "ON" : "OFF"} (mode=${config.mode}, ${loaded.rules.length} rules)`,
 		`shell tools watched: ${config.tools.join(", ")} — active now: ${activeTools.join(", ") || "none"}`,
 		`flagged this session: ${stats.flagged}${flagged.length > 0 ? ` (${flagged.map(([id, n]) => `${id}×${n}`).join(", ")})` : ""}` +
 			(config.mode === "block" ? `, refused: ${stats.blocked}` : ", all commands ran"),
@@ -332,7 +332,7 @@ function describeStatus(loaded: LoadedConfig, stats: Stats, activeTools: readonl
 	return lines.join("\n");
 }
 
-/** A status line stays readable; the full command is one `/tool-discipline test` away. */
+/** A status line stays readable; the full command is one `/toolsteer test` away. */
 function summarizeCommand(command: string): string {
 	const flat = command.replace(/\s+/g, " ").trim();
 	return flat.length > 100 ? `${flat.slice(0, 100)}…` : flat;
@@ -344,13 +344,13 @@ function describeRules(loaded: LoadedConfig): string {
 		const kind = rule.detector ? `detector:${rule.detector}` : "regex";
 		return `${disabled.has(rule.id) ? "·" : "•"} ${rule.id} → ${rule.tool} (${kind})`;
 	});
-	return [`pi-tool-discipline rules (${loaded.rules.length}):`, ...lines].join("\n");
+	return [`pi-toolsteer rules (${loaded.rules.length}):`, ...lines].join("\n");
 }
 
 function describeTest(command: string, loaded: LoadedConfig, activeTools: readonly string[]): string {
 	const violations = findViolations({ command, rules: loaded.rules, availableTools: activeTools });
 	if (violations.length === 0) {
-		return `pi-tool-discipline test\n${command}\n→ not flagged (no rule matches)`;
+		return `pi-toolsteer test\n${command}\n→ not flagged (no rule matches)`;
 	}
 	const named = violations.map((item) => `${item.ruleId} → ${item.tool}`).join(", ");
 	const verdict =
@@ -361,5 +361,5 @@ function describeTest(command: string, loaded: LoadedConfig, activeTools: readon
 		loaded.config.mode === "block"
 			? formatReason(violations, TOOL_HINTS, scriptFooter(loaded.config, violations))
 			: formatSteerNote(violations, TOOL_HINTS, scriptFooter(loaded.config, violations));
-	return [`pi-tool-discipline test`, `${command}`, verdict, "", body].join("\n");
+	return [`pi-toolsteer test`, `${command}`, verdict, "", body].join("\n");
 }

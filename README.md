@@ -1,10 +1,10 @@
-# pi-tool-discipline
+# pi-toolsteer
 
 A Pi extension that watches the model's shell calls and corrects the ones a built-in tool already does better. It is a port of [Oh My Pi's bash interceptor](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/tools/bash-interceptor.ts), reworked to steer rather than gate by default.
 
-![steer mode annotates a bash cat call, block mode refuses a sed -i edit, and /tool-discipline test previews the matcher](assets/demo.gif)
+![steer mode annotates a bash cat call, block mode refuses a sed -i edit, and /toolsteer test previews the matcher](assets/demo.gif)
 
-Pi gives its model dedicated tools for reading files, searching, globbing, listing and editing, plus a general-purpose `bash`. Models still reach for `cat`, `grep`, `sed -i`, `echo > file`, or a `python3` heredoc that rewrites files. `pi-tool-discipline` inspects each shell command before it runs, matches it against a rule set, and points at the tool that should have been called. In `block` mode it refuses the call.
+Pi gives its model dedicated tools for reading files, searching, globbing, listing and editing, plus a general-purpose `bash`. Models still reach for `cat`, `grep`, `sed -i`, `echo > file`, or a `python3` heredoc that rewrites files. `pi-toolsteer` inspects each shell command before it runs, matches it against a rule set, and points at the tool that should have been called. In `block` mode it refuses the call.
 
 Nothing is refused by default. With mode `steer`, a flagged command runs as usual and the correction is appended to the output the model reads next:
 
@@ -12,7 +12,7 @@ Nothing is refused by default. With mode `steer`, a flagged command runs as usua
 bash → cat package.json
         ⎿  {"name":"demo"}
 
-           [pi-tool-discipline] This ran, but the `read` tool does this job better
+           [pi-toolsteer] This ran, but the `read` tool does this job better
            (rule read-file). Use it next time.
            `read` takes `path` plus optional `offset`/`limit`; call it once per file
            (parallel calls are fine).
@@ -21,7 +21,7 @@ bash → cat package.json
 A compound command gets one note listing each tool it should have used:
 
 ```text
-[pi-tool-discipline] This ran, but 2 built-in tools do these jobs better — use them next time:
+[pi-toolsteer] This ran, but 2 built-in tools do these jobs better — use them next time:
 - `read` (rule read-file): cat main.ts
 - `edit` (rule edit-sed): sed -i 's/a/b/' main.ts
 `read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).
@@ -39,7 +39,7 @@ A compound command gets one note listing each tool it should have used:
 A refusal in `block` mode:
 
 ```text
-Blocked by pi-tool-discipline [read-file] Use the `read` tool instead of cat/head/tail. It returns line-numbered content, paginates large files, and renders images.
+Blocked by pi-toolsteer [read-file] Use the `read` tool instead of cat/head/tail. It returns line-numbered content, paginates large files, and renders images.
 
 `read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).
 
@@ -51,22 +51,28 @@ Instead of: cat package.json
 As a Pi package — the source is recorded in `~/.pi/agent/settings.json`, fetched on start, and reconciled on `/reload`:
 
 ```bash
-pi install git:github.com/eeriemyxi/pi-tool-discipline
+pi install npm:pi-toolsteer
 ```
 
-Then update with `pi update --extensions` and remove with `pi remove git:github.com/eeriemyxi/pi-tool-discipline`.
-
-Try it for one run without touching your settings (append `@<tag-or-sha>` to pin a ref):
+Or from git, to follow `main` instead of published releases:
 
 ```bash
-pi -e git:github.com/eeriemyxi/pi-tool-discipline
+pi install git:github.com/eeriemyxi/pi-toolsteer
+```
+
+Then update with `pi update --extensions` and remove with `pi remove npm:pi-toolsteer`.
+
+Try it for one run without touching your settings (append `@<version-or-tag>` to pin a ref):
+
+```bash
+pi -e npm:pi-toolsteer
 ```
 
 Or clone it into Pi's global extensions folder, the better choice if you want to edit rules locally — it loads as a plain extension and `/reload` picks up your changes:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions
-git clone https://github.com/eeriemyxi/pi-tool-discipline ~/.pi/agent/extensions/pi-tool-discipline
+git clone https://github.com/eeriemyxi/pi-toolsteer ~/.pi/agent/extensions/pi-toolsteer
 ```
 
 `package.json` declares `pi.extensions: ["./src/index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies, and discovery is one level deep, so only the manifest-declared entry is picked up — the modules under `src/` are loaded through it.
@@ -88,7 +94,7 @@ Rules are evaluated in order. A command can match several rules; the first four 
 | `write-redirect` | `echo`/`printf`/`cat <<` writing into a file, excluding `/dev/null`, `/dev/stdout` and friends | `write` |
 | `list-directory` | a bare `ls`, only when the whole command is just the listing | `ls` |
 
-`/tool-discipline rules` lists the ids with their target tools.
+`/toolsteer rules` lists the ids with their target tools.
 
 ### How commands are matched
 
@@ -127,16 +133,18 @@ A command whose first non-empty line starts with the allow marker is let through
 sed -i 's/x/y/' generated/lockfile.ts
 ```
 
-Everything after the marker is treated as the reason and shown in the UI and in `/tool-discipline status`. `# td-allow: reason`, `# td-allow reason` and a bare `# td-allow` all parse; the bare form is reported as "no reason given". A longer comment such as `# td-allow-me` is not the marker. Set `"allowMarker": null` to remove the hatch; the advice text then stops mentioning it.
+Everything after the marker is treated as the reason and shown in the UI and in `/toolsteer status`. `# td-allow: reason`, `# td-allow reason` and a bare `# td-allow` all parse; the bare form is reported as "no reason given". A longer comment such as `# td-allow-me` is not the marker. Set `"allowMarker": null` to remove the hatch; the advice text then stops mentioning it.
 
 ## Configuration
 
 Two optional JSON files, every field optional:
 
-- global: `$PI_CODING_AGENT_DIR/tool-discipline.json` (default `~/.pi/agent/tool-discipline.json`)
-- project: `<cwd>/.pi/tool-discipline.json`, read only when the project is trusted
+- global: `$PI_CODING_AGENT_DIR/toolsteer.json` (default `~/.pi/agent/toolsteer.json`)
+- project: `<cwd>/.pi/toolsteer.json`, read only when the project is trusted
 
 Arrays (`disableRules`, `allowPatterns`, user `rules`) merge, global first. Scalars are overridden by the project file.
+
+If you used this extension under its old name, move `tool-discipline.json` to `toolsteer.json`; the old file is no longer read.
 
 ```json
 {
@@ -157,7 +165,7 @@ Arrays (`disableRules`, `allowPatterns`, user `rules`) merge, global first. Scal
 
 | Field | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Master switch; `/tool-discipline off` persists it |
+| `enabled` | `true` | Master switch; `/toolsteer off` persists it |
 | `mode` | `"steer"` | `steer`, `warn` or `block` |
 | `tools` | `["bash"]` | Tool names whose `command` input is inspected |
 | `disableRules` | `[]` | Built-in rule ids to switch off |
@@ -176,12 +184,12 @@ A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`)
 ## Commands
 
 ```text
-/tool-discipline                 status: mode, rule count, flags by rule, bypasses with reasons
-/tool-discipline on|off|toggle   enable or disable, saved to the global config
-/tool-discipline mode <mode>     steer, warn or block; saved to the global config
-/tool-discipline rules           rule ids with their target tools
-/tool-discipline reload          re-read the config files
-/tool-discipline test <command>  dry-run a shell command and print the verdict
+/toolsteer                 status: mode, rule count, flags by rule, bypasses with reasons
+/toolsteer on|off|toggle   enable or disable, saved to the global config
+/toolsteer mode <mode>     steer, warn or block; saved to the global config
+/toolsteer rules           rule ids with their target tools
+/toolsteer reload          re-read the config files
+/toolsteer test <command>  dry-run a shell command and print the verdict
 ```
 
 `on`, `off` and `mode` write to the global config file and keep other fields intact. `test` prints the exact note or block reason the model would receive, which makes it the quickest way to check a new rule or a suspected false positive.
@@ -189,8 +197,8 @@ A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`)
 ## Development
 
 ```bash
-git clone https://github.com/eeriemyxi/pi-tool-discipline
-cd pi-tool-discipline
+git clone https://github.com/eeriemyxi/pi-toolsteer
+cd pi-toolsteer
 bun test
 ```
 
@@ -206,7 +214,7 @@ src/matcher/          # detectors.ts, shell-tokenize.ts
 test/matcher.test.ts  # bun test
 ```
 
-The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/tool-discipline` commands.
+The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/toolsteer` commands.
 
 ## Requirements and limits
 

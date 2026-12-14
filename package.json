@@ -1,14 +1,42 @@
 {
-  "name": "pi-tool-discipline",
+  "name": "pi-toolsteer",
   "version": "0.1.0",
-  "private": true,
   "description": "Steers Pi's model away from shell commands that a built-in tool does better",
-  "keywords": ["pi-package", "pi-extension", "guardrails", "llm-agents", "tool-use", "shell-parsing"],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "steering",
+    "llm-agents",
+    "tool-use",
+    "shell-parsing"
+  ],
+  "license": "MIT",
+  "author": "eeriemyxi <work.myxi@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eeriemyxi/pi-toolsteer.git"
+  },
+  "homepage": "https://github.com/eeriemyxi/pi-toolsteer#readme",
+  "bugs": {
+    "url": "https://github.com/eeriemyxi/pi-toolsteer/issues"
+  },
   "type": "module",
+  "files": [
+    "src",
+    "assets/demo.gif",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": ["./src/index.ts"],
+    "image": "https://raw.githubusercontent.com/eeriemyxi/pi-toolsteer/main/assets/demo.gif"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
   },
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "bun test"
   }
 }

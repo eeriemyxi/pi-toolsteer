@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
-import piToolDiscipline from "../src/index.ts";
+import piToolSteer from "../src/index.ts";
 import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "../src/matcher/index.ts";
 import { DEFAULT_RULES, scriptAdvice, TOOL_HINTS } from "../src/rules/index.ts";
 
@@ -381,7 +381,7 @@ describe("config", () => {
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "tool-discipline-"));
+		dir = mkdtempSync(join(tmpdir(), "toolsteer-"));
 		process.env.PI_CODING_AGENT_DIR = dir;
 	});
 
@@ -400,7 +400,7 @@ describe("config", () => {
 
 	it("applies disableRules, user rules and project overrides", () => {
 		writeFileSync(
-			join(dir, "tool-discipline.json"),
+			join(dir, "toolsteer.json"),
 			JSON.stringify({
 				disableRules: ["search-text"],
 				allowPatterns: ["^make\\b"],
@@ -409,7 +409,7 @@ describe("config", () => {
 		);
 		const project = join(dir, ".pi");
 		require("node:fs").mkdirSync(project, { recursive: true });
-		writeFileSync(join(project, "tool-discipline.json"), JSON.stringify({ mode: "warn", disableRules: ["list-directory"] }));
+		writeFileSync(join(project, "toolsteer.json"), JSON.stringify({ mode: "warn", disableRules: ["list-directory"] }));
 
 		const loaded = loadConfig(dir, true);
 		expect(loaded.config.mode).toBe("warn");
@@ -422,18 +422,18 @@ describe("config", () => {
 	it("ignores the project file when the project is not trusted", () => {
 		const project = join(dir, ".pi");
 		require("node:fs").mkdirSync(project, { recursive: true });
-		writeFileSync(join(project, "tool-discipline.json"), JSON.stringify({ enabled: false }));
+		writeFileSync(join(project, "toolsteer.json"), JSON.stringify({ enabled: false }));
 		expect(loadConfig(dir, false).config.enabled).toBe(true);
 	});
 
 	it("reports invalid JSON and bad rules as warnings instead of throwing", () => {
-		writeFileSync(join(dir, "tool-discipline.json"), "{ not json");
+		writeFileSync(join(dir, "toolsteer.json"), "{ not json");
 		const invalid = loadConfig(dir, false);
 		expect(invalid.files[0].state).toBe("invalid");
 		expect(invalid.config.enabled).toBe(true);
 
 		writeFileSync(
-			join(dir, "tool-discipline.json"),
+			join(dir, "toolsteer.json"),
 			JSON.stringify({ rules: [{ tool: "read", pattern: "([", message: "bad" }, { tool: "read" }] }),
 		);
 		const warned = loadConfig(dir, false);
@@ -481,14 +481,14 @@ describe("extension wiring", () => {
 	const load = async () => {
 		notifications = [];
 		activeTools = [...ALL_TOOLS];
-		piToolDiscipline(makePi());
+		piToolSteer(makePi());
 		const sessionStart = handlers.get("session_start");
 		if (sessionStart) await sessionStart({ type: "session_start" }, makeCtx());
 		return makeCtx();
 	};
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "tool-discipline-"));
+		dir = mkdtempSync(join(tmpdir(), "toolsteer-"));
 		process.env.PI_CODING_AGENT_DIR = dir;
 	});
 
@@ -520,7 +520,7 @@ describe("extension wiring", () => {
 
 		// The real output survives untouched; the correction is appended after it.
 		expect(result.content[0].text).toBe('{"name":"demo"}');
-		expect(result.content[1].text).toContain("[pi-tool-discipline]");
+		expect(result.content[1].text).toContain("[pi-toolsteer]");
 		expect(result.content[1].text).toContain("`read`");
 		expect(result.structuredContent).toEqual({ output: '{"name":"demo"}', exit_code: 0 });
 
@@ -562,7 +562,7 @@ describe("extension wiring", () => {
 		expect(note).toContain("`edit` (rule edit-sed)");
 	});
 
-	it("refuses the call in mode=block and explains the read tool", async () => {		writeFileSync(join(dir, "tool-discipline.json"), JSON.stringify({ mode: "block" }));
+	it("refuses the call in mode=block and explains the read tool", async () => {		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ mode: "block" }));
 		await load();
 		const result = await handlers.get("tool_call")!(
 			{ type: "tool_call", toolName: "bash", toolCallId: "1", input: { command: "cat package.json" } },
@@ -573,7 +573,7 @@ describe("extension wiring", () => {
 	});
 
 	it("adds no note in mode=warn, only a UI notification", async () => {
-		writeFileSync(join(dir, "tool-discipline.json"), JSON.stringify({ mode: "warn" }));
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ mode: "warn" }));
 		await load();
 		const call = await handlers.get("tool_call")!(
 			{ type: "tool_call", toolName: "bash", toolCallId: "call-9", input: { command: "cat a.ts" } },
@@ -615,9 +615,9 @@ describe("extension wiring", () => {
 		expect(notifications[0]).toContain("bulk rename over 40 migration files");
 	});
 
-	it("lists the bypass and its reason in /tool-discipline status", async () => {
+	it("lists the bypass and its reason in /toolsteer status", async () => {
 		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
-		piToolDiscipline({
+		piToolSteer({
 			on: (event: string, handler: Handler) => {
 				handlers.set(event, handler);
 				return () => {};
@@ -656,7 +656,7 @@ describe("extension wiring", () => {
 
 	it("activates the tools the rules point at when they are missing", async () => {
 		activeTools = ["read", "bash", "edit", "write"];
-		piToolDiscipline(makePi());
+		piToolSteer(makePi());
 		notifications = [];
 		await handlers.get("session_start")!({ type: "session_start" }, makeCtx());
 		expect(activeTools).toContain("grep");
@@ -670,7 +670,7 @@ describe("extension wiring", () => {
 		await load();
 		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
 		expect(result.systemPrompt.startsWith("BASE PROMPT")).toBe(true);
-		expect(result.systemPrompt).toContain("Tool discipline");
+		expect(result.systemPrompt).toContain("Tool steering");
 
 		const command = handlers.get("tool_call")!;
 		const steered = await command({ toolName: "bash", toolCallId: "1", input: { command: "cat x" } }, makeCtx());
@@ -685,7 +685,7 @@ describe("extension wiring", () => {
 		expect(result.systemPrompt).toContain("`# td-allow: why`");
 	});
 
-	it("persists /tool-discipline off and stops flagging", async () => {
+	it("persists /toolsteer off and stops flagging", async () => {
 		await load();
 		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
 		const pi = {
@@ -701,16 +701,16 @@ describe("extension wiring", () => {
 		};
 		notifications = [];
 		activeTools = [...ALL_TOOLS];
-		piToolDiscipline(pi as never);
+		piToolSteer(pi as never);
 		expect(commandHandler).toBeDefined();
 		await commandHandler!("off", makeCtx());
-		expect(JSON.parse(readFileSync(join(dir, "tool-discipline.json"), "utf8")).enabled).toBe(false);
+		expect(JSON.parse(readFileSync(join(dir, "toolsteer.json"), "utf8")).enabled).toBe(false);
 	});
 
-	it("answers /tool-discipline test with a dry run", async () => {
+	it("answers /toolsteer test with a dry run", async () => {
 		await load();
 		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
-		piToolDiscipline({
+		piToolSteer({
 			on: () => () => {},
 			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
 				commandHandler = options.handler;
@@ -726,10 +726,10 @@ describe("extension wiring", () => {
 		expect(notifications[0]).toContain("FLAG by read-file");
 	});
 
-	it("persists /tool-discipline mode block", async () => {
+	it("persists /toolsteer mode block", async () => {
 		await load();
 		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
-		piToolDiscipline({
+		piToolSteer({
 			on: () => () => {},
 			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
 				commandHandler = options.handler;
@@ -742,6 +742,6 @@ describe("extension wiring", () => {
 		} as never);
 		notifications = [];
 		await commandHandler!("mode block", makeCtx());
-		expect(JSON.parse(readFileSync(join(dir, "tool-discipline.json"), "utf8")).mode).toBe("block");
+		expect(JSON.parse(readFileSync(join(dir, "toolsteer.json"), "utf8")).mode).toBe("block");
 	});
 });

@@ -93,7 +93,7 @@ export function commandVariants(command: string): string[] {
 	return variants;
 }
 
-/** Every text a regex rule is tested against. Exported for tests and `/tool-discipline test`. */
+/** Every text a regex rule is tested against. Exported for tests and `/toolsteer test`. */
 export function commandCandidates(command: string): string[] {
 	const candidates: string[] = [];
 	const push = (text: string) => {
@@ -243,7 +243,7 @@ export function formatSteerNote(
 	if (!first) return "";
 	if (violations.length === 1) {
 		const lines = [
-			`[pi-tool-discipline] This ran, but the \`${first.tool}\` tool does this job better ` +
+			`[pi-toolsteer] This ran, but the \`${first.tool}\` tool does this job better ` +
 				`(rule ${first.ruleId}). Use it next time.`,
 		];
 		if (first.detail) lines.push(first.detail);
@@ -254,7 +254,7 @@ export function formatSteerNote(
 	}
 
 	const lines = [
-		`[pi-tool-discipline] This ran, but ${violations.length} built-in tools do these jobs ` +
+		`[pi-toolsteer] This ran, but ${violations.length} built-in tools do these jobs ` +
 			`better — use them next time:`,
 	];
 	for (const item of violations) lines.push(`- \`${item.tool}\` (rule ${item.ruleId}): ${summarize(item.candidate)}`);
@@ -282,7 +282,7 @@ export function formatReason(
 ): string {
 	const violations = Array.isArray(violation) ? violation : [violation];
 	const blocks = violations.map((item) => {
-		const lines = [`Blocked by pi-tool-discipline [${item.ruleId}] ${item.message}`];
+		const lines = [`Blocked by pi-toolsteer [${item.ruleId}] ${item.message}`];
 		if (item.detail) lines.push(item.detail);
 		const hint = hints[item.tool];
 		if (hint) lines.push(hint);

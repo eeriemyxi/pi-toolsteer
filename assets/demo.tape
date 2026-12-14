@@ -38,7 +38,7 @@ Enter
 Sleep 4500ms
 
 # Block: from here on, flagged commands are refused instead of annotated.
-Type "/tool-discipline mode block"
+Type "/toolsteer mode block"
 Enter
 Sleep 400ms
 Enter
@@ -54,13 +54,13 @@ Enter
 Sleep 3500ms
 
 # The rule set, then a dry run of the matcher on a compound command.
-Type "/tool-discipline rules"
+Type "/toolsteer rules"
 Enter
 Sleep 400ms
 Enter
 Sleep 3500ms
 
-Type "/tool-discipline test find src -name '*.ts' && cat package.json"
+Type "/toolsteer test find src -name '*.ts' && cat package.json"
 Enter
 Sleep 400ms
 Enter

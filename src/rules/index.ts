@@ -1,5 +1,5 @@
 /**
- * Default rule set for pi-tool-discipline.
+ * Default rule set for pi-toolsteer.
  *
  * A rule says: "a shell command that looks like this should have been a built-in tool call."
  * Rules are evaluated in order; the first one whose suggested tool is available and whose

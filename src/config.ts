@@ -2,8 +2,8 @@
  * Configuration: defaults, JSON file loading (global + project-local), and persistence of the
  * on/off toggle.
  *
- * Global:  `$PI_CODING_AGENT_DIR/tool-discipline.json` (usually `~/.pi/agent/...`)
- * Project: `<cwd>/.pi/tool-discipline.json` — only read when the project is trusted.
+ * Global:  `$PI_CODING_AGENT_DIR/toolsteer.json` (usually `~/.pi/agent/...`)
+ * Project: `<cwd>/.pi/toolsteer.json` — only read when the project is trusted.
  *
  * Every field is optional. Arrays merge (global first, then project); scalars and the user
  * rule list are overridden by the project file.
@@ -13,8 +13,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DEFAULT_RULES, type Rule } from "./rules/index.ts";
 
-export interface DisciplineConfig {
-	/** Master switch. `/tool-discipline off` persists this. */
+export interface ToolsteerConfig {
+	/** Master switch. `/toolsteer off` persists this. */
 	enabled: boolean;
 	/**
 	 * `steer` (default) lets the command run and appends a correction to its output, so the
@@ -33,7 +33,7 @@ export interface DisciplineConfig {
 	/**
 	 * Leading comment that lets one command through; `null` disables the escape hatch. Whatever
 	 * follows the marker (`# td-allow: bulk rename over 40 files`) is the author's reason, shown
-	 * in the UI and in `/tool-discipline status`.
+	 * in the UI and in `/toolsteer status`.
 	 */
 	allowMarker: string | null;
 	/** Show a UI notification each time a call is flagged. */
@@ -57,7 +57,7 @@ export interface DisciplineConfig {
 	ensureSuggestedTools: boolean;
 }
 
-export const DEFAULT_CONFIG: DisciplineConfig = {
+export const DEFAULT_CONFIG: ToolsteerConfig = {
 	enabled: true,
 	mode: "steer",
 	tools: ["bash"],
@@ -80,7 +80,7 @@ export interface ConfigFileState {
 }
 
 export interface LoadedConfig {
-	config: DisciplineConfig;
+	config: ToolsteerConfig;
 	/** Effective rule list: user rules first, then enabled built-in rules. */
 	rules: Rule[];
 	files: ConfigFileState[];
@@ -95,11 +95,11 @@ export function agentDir(): string {
 }
 
 export function globalConfigPath(): string {
-	return join(agentDir(), "tool-discipline.json");
+	return join(agentDir(), "toolsteer.json");
 }
 
 export function projectConfigPath(cwd: string): string {
-	return join(cwd, ".pi", "tool-discipline.json");
+	return join(cwd, ".pi", "toolsteer.json");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -181,7 +181,7 @@ function stringArray(raw: unknown, field: string, origin: string, warnings: stri
 }
 
 function applyFile(
-	target: DisciplineConfig,
+	target: ToolsteerConfig,
 	raw: Record<string, unknown>,
 	origin: string,
 	warnings: string[],
@@ -221,7 +221,7 @@ function applyFile(
 
 /** Load the effective config for a session. */
 export function loadConfig(cwd: string, projectTrusted: boolean): LoadedConfig {
-	const config: DisciplineConfig = { ...DEFAULT_CONFIG, tools: [...DEFAULT_CONFIG.tools] };
+	const config: ToolsteerConfig = { ...DEFAULT_CONFIG, tools: [...DEFAULT_CONFIG.tools] };
 	const userRules: Rule[] = [];
 	const files: ConfigFileState[] = [];
 	const warnings: string[] = [];
