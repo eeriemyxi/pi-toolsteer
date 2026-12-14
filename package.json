@@ -1,0 +1,13 @@
+{
+  "name": "pi-tool-discipline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Steers Pi's model away from shell commands that a built-in tool does better",
+  "type": "module",
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}

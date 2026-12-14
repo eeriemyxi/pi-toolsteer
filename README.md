@@ -1,0 +1,194 @@
+# pi-tool-discipline
+
+A Pi extension that watches the model's shell calls and corrects the ones a built-in tool already does better. It is a port of [Oh My Pi](https://github.com/can1357/oh-my-pi)'s bash interceptor, reworked to steer rather than gate by default.
+
+Pi gives its model dedicated tools for reading files, searching, globbing, listing and editing, plus a general-purpose `bash`. Models still reach for `cat`, `grep`, `sed -i`, `echo > file`, or a `python3` heredoc that rewrites files. `pi-tool-discipline` inspects each shell command before it runs, matches it against a rule set, and points at the tool that should have been called. In `block` mode it refuses the call.
+
+Nothing is refused by default. With mode `steer`, a flagged command runs as usual and the correction is appended to the output the model reads next:
+
+```text
+bash → cat package.json
+        ⎿  {"name":"demo"}
+
+           [pi-tool-discipline] This ran, but the `read` tool does this job better
+           (rule read-file). Use it next time.
+           `read` takes `path` plus optional `offset`/`limit`; call it once per file
+           (parallel calls are fine).
+```
+
+A compound command gets one note listing each tool it should have used:
+
+```text
+[pi-tool-discipline] This ran, but 2 built-in tools do these jobs better — use them next time:
+- `read` (rule read-file): cat main.ts
+- `edit` (rule edit-sed): sed -i 's/a/b/' main.ts
+`read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).
+`edit` takes `path` and `edits: [{ oldText, newText }]` — several disjoint edits in one call, each `oldText` an exact, unique match.
+```
+
+## Modes
+
+| Mode | Command runs | Model sees the correction | You see a notification |
+|---|---|---|---|
+| `steer` (default) | yes | yes, appended to the tool output | yes |
+| `warn` | yes | no | yes |
+| `block` | no | yes, as the tool error | yes |
+
+A refusal in `block` mode:
+
+```text
+Blocked by pi-tool-discipline [read-file] Use the `read` tool instead of cat/head/tail. It returns line-numbered content, paginates large files, and renders images.
+
+`read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).
+
+Instead of: cat package.json
+```
+
+## Install
+
+Put this directory in Pi's global extensions folder so it is auto-discovered and reloadable with `/reload`:
+
+```bash
+git clone <this repo> ~/.pi/agent/extensions/pi-tool-discipline
+```
+
+`package.json` declares `pi.extensions: ["./index.ts"]`, so the whole folder loads as one extension. To try it for a single run without installing:
+
+```bash
+pi -e ~/.pi/agent/extensions/pi-tool-discipline/index.ts
+```
+
+There are no runtime dependencies.
+
+## Built-in rules
+
+Rules are evaluated in order. A command can match several rules; the first four matches are reported.
+
+| Rule | Catches | Suggested tool |
+|---|---|---|
+| `interp-script-write` | `python3 - <<EOF`, `node -e`, `ruby -e` and similar inline scripts that write, delete, move or shell out to edit files | `edit`, or `bash` when the script only runs shell commands |
+| `find-rg-files` | `rg --files`, `rg --files-with-matches`, `rg -l` | `find` |
+| `read-file` | `cat`, `head`, `tail`, `less`, `more` | `read` |
+| `search-text` | `grep`, `rg`, `ag`, `ack` | `grep` |
+| `find-files` | `find`/`fd`/`locate` with `-name`, `-type` and similar | `find` |
+| `edit-sed` | `sed -i`, `sed --in-place` | `edit` |
+| `edit-perl` | `perl -i`, including combined flag clusters | `edit` |
+| `edit-awk` | `awk -i inplace` | `edit` |
+| `write-redirect` | `echo`/`printf`/`cat <<` writing into a file, excluding `/dev/null`, `/dev/stdout` and friends | `write` |
+| `list-directory` | a bare `ls`, only when the whole command is just the listing | `ls` |
+
+`/tool-discipline rules` lists the ids with their target tools.
+
+### How commands are matched
+
+- Wrapper prefixes (`cd x &&`, `sudo`, `FOO=1 env`) are stripped before matching, so `cd src && cat index.ts` is still flagged.
+- Each independent segment of a compound command is tested, so `sed -i … && cat …` breaks two rules.
+- A stage fed by a pipe or heredoc is skipped: `… | grep x` has no file-tool equivalent.
+- Heredoc bodies are masked instead of scanned as shell code, so commands after a heredoc stay visible.
+- A bare `ls` is only flagged when nothing else is on the line: `ls | wc -l` needs the shell.
+- A rule whose suggested tool is not active never fires. At session start the extension activates the missing tools (by default `grep`, `find`, `ls`) and notifies you when it does.
+- Read-only inline scripts pass: `python3 -m pytest`, `python3 script.py`, `node build.mjs`, `python3 -c "print(open('a').read())"`.
+
+## When a script is the right tool
+
+A static `edit` call is not always cheaper. A bulk rename, a conditional transform, or a regex sweep across forty files is better as a script, so corrections for rewrite rules end with the two ways to do that deliberately:
+
+> A script does beat these tools for bulk, conditional or regex-shaped work across many files: put it in a file with `write` and run that file (a script file is never flagged), or lead an inline command with `# td-allow: why`.
+
+1. **A script in a file.** `write` the script, then run `python3 tools/fix.py` or `node scripts/rename.mjs`. Only inline `-c`/`-e`/heredoc code is flagged, so a script file never is.
+2. **The allow marker.** For a one-line inline script you deliberately prefer:
+
+   ```bash
+   # td-allow: 40 migration files, conditional on the import header
+   python3 - <<'EOF'
+   …
+   EOF
+   ```
+
+The same policy is added to the system prompt (`systemPromptNudge` with `vetoHint`), so the model knows both paths before it acts.
+
+## Escape hatch
+
+A command whose first non-empty line starts with the allow marker is let through, and that line is removed before the command runs:
+
+```bash
+# td-allow: generated lockfile, the diff would be noise
+sed -i 's/x/y/' generated/lockfile.ts
+```
+
+Everything after the marker is treated as the reason and shown in the UI and in `/tool-discipline status`. `# td-allow: reason`, `# td-allow reason` and a bare `# td-allow` all parse; the bare form is reported as "no reason given". A longer comment such as `# td-allow-me` is not the marker. Set `"allowMarker": null` to remove the hatch; the advice text then stops mentioning it.
+
+## Configuration
+
+Two optional JSON files, every field optional:
+
+- global: `$PI_CODING_AGENT_DIR/tool-discipline.json` (default `~/.pi/agent/tool-discipline.json`)
+- project: `<cwd>/.pi/tool-discipline.json`, read only when the project is trusted
+
+Arrays (`disableRules`, `allowPatterns`, user `rules`) merge, global first. Scalars are overridden by the project file.
+
+```json
+{
+  "mode": "block",
+  "disableRules": ["list-directory"],
+  "allowPatterns": ["^make\\b", "^just\\b"],
+  "allowMarker": "# td-allow",
+  "rules": [
+    {
+      "id": "no-pip-install",
+      "tool": "bash",
+      "pattern": "^\\s*pip3?\\s+install",
+      "message": "Prefer the project's package manager, or ask before installing."
+    }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Master switch; `/tool-discipline off` persists it |
+| `mode` | `"steer"` | `steer`, `warn` or `block` |
+| `tools` | `["bash"]` | Tool names whose `command` input is inspected |
+| `disableRules` | `[]` | Built-in rule ids to switch off |
+| `rules` | `[]` | Extra rules, evaluated before the built-in ones |
+| `allowPatterns` | `[]` | Regexes that let a matching command through untouched |
+| `allowMarker` | `"# td-allow"` | Escape-hatch prefix; `null` disables it |
+| `notify` | `true` | UI notification for each flagged call |
+| `notifyBypass` | `true` | UI notification when the marker is used, showing the reason |
+| `vetoHint` | `true` | Add the "a script may be better" advice to rewrite corrections |
+| `statusLine` | `true` | `🛡 N` flagged-call counter in the footer |
+| `systemPromptNudge` | `true` | Append the active rules and script policy to the system prompt |
+| `ensureSuggestedTools` | `true` | Activate missing tools that enabled rules point at |
+
+A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`) or `"detector": "interpreter-write"`. Unknown keys, invalid regexes and incomplete rules are reported as warnings and dropped; a broken config file never takes the session down.
+
+## Commands
+
+```text
+/tool-discipline                 status: mode, rule count, flags by rule, bypasses with reasons
+/tool-discipline on|off|toggle   enable or disable, saved to the global config
+/tool-discipline mode <mode>     steer, warn or block; saved to the global config
+/tool-discipline rules           rule ids with their target tools
+/tool-discipline reload          re-read the config files
+/tool-discipline test <command>  dry-run a shell command and print the verdict
+```
+
+`on`, `off` and `mode` write to the global config file and keep other fields intact. `test` prints the exact note or block reason the model would receive, which makes it the quickest way to check a new rule or a suspected false positive.
+
+## Requirements and limits
+
+- Needs Pi with the `read`, `edit`, `write`, `grep`, `find`, `ls` and `bash` tools available; a rule only fires when its tool is active.
+- Only tool calls whose input contains a `command` string are inspected, and only for the tools listed in `tools` (`bash` alone by default). Shell commands you type yourself are unaffected.
+- `steer` and `warn` never stop a command: its side effects happen, and only the correction follows.
+- At most four violations are reported per call.
+- `interp-script-write` is a heuristic scanner, not a shell interpreter; it looks for file-mutating calls in inline scripts.
+- A rule whose pattern matches the whole line can still fire on a heredoc-fed command that per-segment matching would have skipped (`grep x <<EOF`). Upstream has the same behaviour; `cat` does not.
+- One rule message still says `glob` for the tool this Pi build calls `find`.
+
+## Tests
+
+```bash
+bun test
+```
+
+The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/tool-discipline` commands.

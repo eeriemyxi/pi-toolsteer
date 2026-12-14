@@ -1,0 +1,747 @@
+/**
+ * Run with `bun test` from this directory.
+ *
+ * The first block is Oh My Pi's own bash-interceptor table, ported so this port keeps behaving
+ * like upstream (their expectations, our rule ids and Pi tool names). The rest covers the
+ * behaviour Pi users need: interpreter scripts that rewrite files, the escape hatch, config,
+ * and the `tool_call` wiring, including `steer` notes for compound commands.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "./config.ts";
+import piToolDiscipline from "./index.ts";
+import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "./matcher.ts";
+import { DEFAULT_RULES, scriptAdvice, TOOL_HINTS } from "./rules.ts";
+
+const ALL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
+
+function suggested(command: string, tools: readonly string[] = ALL_TOOLS, rules = DEFAULT_RULES) {
+	return findViolation({ command, rules, availableTools: tools })?.tool;
+}
+
+describe("oh-my-pi default rules (ported table)", () => {
+	it.each<[string, string | undefined]>([
+		// echo/printf redirects
+		["echo hi > out.txt", "write"],
+		["echo hi >> out.txt", "write"],
+		['printf "%s" foo > /tmp/x', "write"],
+		["echo hi >| out.txt", "write"],
+		["echo hi > $OUT", "write"],
+		["echo result > /dev/null", undefined],
+		["echo done > /dev/null 2>&1", undefined],
+		['echo x > "/dev/null"', undefined],
+		["echo data > ./dev/null", "write"],
+		["echo data > /devices/x", "write"],
+		["echo data > /dev/null > out.txt", "write"],
+		["printf x > /dev/stdout >> real.txt", "write"],
+		['echo "a -> b"', undefined],
+		["printf 'use 2>&1'", undefined],
+		['echo "err" >&2', undefined],
+		// A later command's stderr redirect is not echo's.
+		['echo "hi"; gcloud auth print-access-token 2>/tmp/tok.err', undefined],
+		["echo start\nmake 2>build.err", undefined],
+		["echo x > /dev/null; ls > listing.txt", undefined],
+		["echo x 2>err.log", undefined],
+		["echo x 2>>err.log", undefined],
+		["echo x 2>&1 && ls > listing.txt", undefined],
+		["ls; echo hi > out.txt", "write"],
+		["echo hi 1> out.txt", "write"],
+		["echo hi &> out.txt", "write"],
+		["echo hi 2>err.txt > out.txt", "write"],
+		["echo hi 2>&1 > out.txt", "write"],
+		// Escaped separators and input fd duplication.
+		["echo foo\\; > out.txt", "write"],
+		["echo a \\| b > out.txt", "write"],
+		["echo hi <&0 > out.txt", "write"],
+		["echo hi 0<&- > out.txt", "write"],
+		["echo one\\\ntwo > out.txt", "write"],
+		["echo hi <&0", undefined],
+		// Separators inside a substitution stay out of the boundary scan.
+		["echo $(printf foo; printf bar) > out.txt", "write"],
+		["echo `date; ls` > out.txt", "write"],
+		["echo ${x:-a;b} > out.txt", "write"],
+		["echo $(ls > /dev/null) > out.txt", "write"],
+		["echo $(( (1 + 2) * 3 )) > out.txt", "write"],
+		["printf %s ${HOME:-${USER}} >> out.txt", "write"],
+		["echo $(ls) ; ls > f", undefined],
+		["echo ${a:-${b}}; ls 2>e.log", undefined],
+		["echo $(printf a; printf b)", undefined],
+		// cat goes to read unless its stdout lands in a file.
+		["cat > /tmp/f <<'EOF'\nx\nEOF", "write"],
+		["cat <<'EOF' > /tmp/f\nx\nEOF", "write"],
+		["cat >> log.txt", "write"],
+		["cat <<'EOF'\nx\nEOF", undefined],
+		["cat file.txt", "read"],
+		["cat 2>/dev/null file.txt", "read"],
+		["cat 2>&1 file.txt", "read"],
+		["cat >&2 file.txt", "read"],
+		["cat 2>err.log > out.txt", "write"],
+		["cat 2>/dev/null 1>out.txt", "write"],
+		["cat &>out.txt", "write"],
+		["cat 2>&1 1>out.txt", "write"],
+		["cat 2>/dev/null <<'EOF'\nx\nEOF", undefined],
+		// grep: standalone and first-stage searches block; stdin consumers do not.
+		["grep pattern path", "grep"],
+		["rg pattern src", "grep"],
+		["grep x file | wc -l", "grep"],
+		["printf 'x\\n' | grep x", undefined],
+		["tr -d '\\r' < input.log | grep -v '^ *foo'", undefined],
+		["printf 'x\\n' |\n # filter\n grep x", undefined],
+		["printf 'x\\n' |& grep x", undefined],
+		["printf log | tr a b && grep err file", "grep"],
+		// OMP routes these to its named bash service; Pi has no such mode, so they pass.
+		["bun run dev", undefined],
+		["vite --host 0.0.0.0", undefined],
+		["lldb ./app", undefined],
+		["bun test --watch", undefined],
+		["git diff -w", undefined],
+		["docker compose up -d", undefined],
+		["bun test", undefined],
+		["printf 'server &'", undefined],
+	])("%s -> %p", (command, tool) => {
+		expect(suggested(command)).toBe(tool);
+	});
+
+	it("matches commands with many stderr sinks without exponential backtracking", () => {
+		const start = performance.now();
+		const stderrSinks = " 2>/dev/null 2>>/dev/null 2>&1 \\; <&0 $(a; b) `c; d` " + "$" + "{e:-f;g}";
+		const echo = findViolation({
+			command: "echo hi" + stderrSinks.repeat(20),
+			rules: DEFAULT_RULES,
+			availableTools: ["write"],
+		});
+		const cat = findViolation({
+			command: `cat${" 2>>/dev/null 2>|e.log".repeat(20)} file.txt`,
+			rules: DEFAULT_RULES,
+			availableTools: ["write", "read"],
+		});
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(echo).toBeUndefined();
+		expect(cat?.tool).toBe("read");
+	});
+});
+
+describe("oh-my-pi perl in-place rule (ported table)", () => {
+	it.each([
+		`perl -e 'print "re-index\\n"'`,
+		"perl script.pl -i",
+		"perl -- -i",
+		"perl -e 1 -- -i",
+		"perl -e -i",
+		"perl -e'print q( -i )'",
+		"perl -I -include -e 1",
+		"perl -Ilib -MList::Util=min -e 1",
+		"perl -Ci -e 1",
+	])("does not route %s to edit", (command) => {
+		expect(suggested(command, ["edit"])).toBeUndefined();
+	});
+
+	it.each([
+		"perl -lpi -e 's/a/b/' f",
+		"perl -i.bak -pe 's/a/b/' f",
+		"perl -0777 -Mstrict -pi -e 1 f",
+		"perl -e 's/a/b/' -pi f",
+		"perl -I 'some lib' -ni -e 1 f",
+		"perl -C -pi -e 1 f",
+		"perl -x -pi f",
+	])("routes %s to edit", (command) => {
+		expect(suggested(command, ["edit"])).toBe("edit");
+	});
+});
+
+describe("compound commands and shell segmentation", () => {
+	const rules = [
+		{ id: "commit", tool: "commit", pattern: "^\\s*git\\s+commit\\b", message: "Use the commit tool instead." },
+	];
+
+	it.each<[string, boolean]>([
+		["git commit -m message", true],
+		["git add file && git commit -m message", true],
+		["git add file; git commit -m message", true],
+		["git add file || git commit -m message", true],
+		["git add file & git commit -m message", true],
+		["git add file\ngit commit -m message", true],
+		// A downstream pipe stage reads the previous stage's stdout.
+		["git add file | git commit -m message", false],
+		['GIT_AUTHOR_EMAIL="a@example.com" GIT_AUTHOR_NAME=Dev git commit -m message', true],
+		["printf '%s\\n' \"git add file && git commit -m message\"", false],
+		['echo "git commit"', false],
+		["echo git\\ commit", false],
+		["echo ok # git commit -m message", false],
+		["echo hi >|git commit -m message", false],
+		["echo hi >&git commit -m message", false],
+		["echo hi <&3 git commit -m message", false],
+		["echo hi <&3 && git commit -m message", true],
+		['echo "$(git commit -m message)"', false],
+		["echo `git commit -m message`", false],
+		["echo ${x:-foo;git commit -m message}", false],
+		["( git commit -m message )", false],
+		["echo start; { true; git commit -m message; }", false],
+		["cat <<'EOF'\ngit commit -m message\nEOF", false],
+	])("%s blocks: %p", (command, blocked) => {
+		expect(findViolation({ command, rules, availableTools: ["commit"] }) !== undefined).toBe(blocked);
+	});
+
+	it("keeps matching a rule written for the complete original input", () => {
+		const completeInputRule = [{ ...rules[0], pattern: "^git add file && git commit" }];
+		expect(findViolation({ command: "git add file && git commit -m message", rules: completeInputRule, availableTools: ["commit"] })).toBeDefined();
+	});
+
+	it("does not block when the suggested tool is unavailable", () => {
+		expect(findViolation({ command: "git add file && git commit -m message", rules, availableTools: [] })).toBeUndefined();
+	});
+
+	it("sees through a leading cd and env assignments", () => {
+		expect(suggested("cd packages/coding-agent && cat package.json")).toBe("read");
+		expect(suggested("cd /tmp; sed -i 's/a/b/' f.txt")).toBe("edit");
+		expect(suggested("FOO=1 BAR=2 grep -n todo src/a.ts")).toBe("grep");
+		expect(suggested("sudo cat /etc/hosts")).toBe("read");
+	});
+
+	it("sees commands that follow a heredoc", () => {
+		const violations = findViolations({
+			command: "cat > /dev/null <<'EOF'\nnoise\nEOF\nsed -i 's/a/b/' main.ts",
+			rules: DEFAULT_RULES,
+			availableTools: ALL_TOOLS,
+		});
+		expect(violations.map((item) => item.ruleId)).toEqual(["edit-sed"]);
+		expect(violations[0]?.candidate).toBe("sed -i 's/a/b/' main.ts");
+	});
+
+	it("never treats a heredoc body as shell code", () => {
+		// The body contains `cat a.ts`; that is payload, not a file read.
+		expect(suggested("python3 - <<'EOF'\ncat a.ts\nprint('x')\nEOF")).toBeUndefined();
+		expect(suggested("cc -x c - <<'EOF'\ncat a.ts\nEOF")).toBeUndefined();
+	});
+
+	it("skips a command fed by a heredoc, since no file tool can replace it", () => {
+		expect(suggested("cat 2>/dev/null <<'EOF'\nx\nEOF")).toBeUndefined();
+		expect(suggested("cat <<'EOF'\nx\nEOF")).toBeUndefined();
+	});
+
+	it("still sees a redirect written after a heredoc body", () => {
+		expect(suggested("cat <<'EOF' > out.txt\nx\nEOF")).toBe("write");
+	});
+
+	it("ignores heredoc syntax inside quotes and comments", () => {
+		expect(suggested("echo 'a << b'\ncat a.ts")).toBe("read");
+		expect(suggested("echo hi # trailing << EOF\ncat a.ts")).toBe("read");
+	});
+});
+
+describe("interpreter scripts that rewrite files", () => {
+	it("blocks the reported python heredoc rewrite", () => {
+		const command = `cd /home/me/proj && python3 - <<'EOF'
+import re
+p = "test/e2e.sh"
+s = open(p).read()
+s = s.replace("a", "b")
+open(p, "w").write(s)
+EOF`;
+		const violation = findViolation({ command, rules: DEFAULT_RULES, availableTools: ALL_TOOLS });
+		expect(violation?.ruleId).toBe("interp-script-write");
+		expect(violation?.tool).toBe("edit");
+		expect(violation?.detail).toContain("open(..., \"w\")");
+	});
+
+	it.each<[string, string | undefined]>([
+		["python3 -c \"import pathlib; pathlib.Path('a.txt').write_text('x')\"", "edit"],
+		["python3 -c \"open('a.txt','w').write('x')\"", "edit"],
+		["python3 - <<'EOF'\nopen('out.json', 'w').write(dump)\nEOF", "edit"],
+		["node -e \"require('fs').writeFileSync('a.txt','x')\"", "edit"],
+		["node --eval 'fs.appendFileSync(\"log\", \"x\")'", "edit"],
+		["ruby -e 'File.write(\"a.txt\", \"x\")'", "edit"],
+		["python3 -c \"import subprocess; subprocess.run(['sed','-i','s/a/b/','f'])\"", "bash"],
+		// Read-only inline scripts must keep working.
+		["python3 -c \"import json;print(json.load(open('a.json')))\"", undefined],
+		["python3 - <<'EOF'\nimport sys\nfor line in sys.stdin:\n    print(line.strip())\nEOF", undefined],
+		["python3 -m pytest -q", undefined],
+		["python3 scripts/rewrite.py", undefined],
+		["node build.mjs", undefined],
+		// Quoted documentation mentioning python is not a script call.
+		["echo \"python3 -c 'open(a, \\\"w\\\")'\"", undefined],
+		["grep -R \"open(\" docs", undefined],
+	])("%s -> %p", (command, tool) => {
+		expect(suggested(command, ALL_TOOLS, DEFAULT_RULES.filter((rule) => rule.id === "interp-script-write"))).toBe(tool);
+	});
+
+	it("honors the tool availability gate for the detector", () => {
+		const command = "python3 -c \"open('a','w').write('x')\"";
+		expect(findViolation({ command, rules: DEFAULT_RULES, availableTools: ["edit"] })).toBeDefined();
+		expect(findViolation({ command, rules: DEFAULT_RULES, availableTools: ["read", "grep"] })).toBeUndefined();
+	});
+});
+
+describe("pi-only rules", () => {
+	it("routes rg --files to find, not grep", () => {
+		expect(suggested("rg --files src")).toBe("find");
+		expect(suggested("rg -l TODO")).toBe("find");
+		expect(suggested("find . -name '*.ts'")).toBe("find");
+	});
+
+	it("routes a bare listing to the ls tool", () => {
+		expect(suggested("ls")).toBe("ls");
+		expect(suggested("ls -la src")).toBe("ls");
+		// Not a listing: the output is consumed by another command.
+		expect(suggested("ls | wc -l")).not.toBe("ls");
+	});
+});
+
+describe("reasons and allow rules", () => {
+	it("names the rule, the tool and how to call it", () => {
+		const violation = findViolation({ command: "cat package.json", rules: DEFAULT_RULES, availableTools: ALL_TOOLS });
+		if (!violation) throw new Error("expected a violation");
+		const reason = formatReason(violation, TOOL_HINTS);
+		expect(reason).toContain("[read-file]");
+		expect(reason).toContain("`read` tool");
+		expect(reason).toContain("offset`/`limit`"); // read hint
+		expect(reason).toContain("cat package.json");
+	});
+
+	it("skips commands matched by allowPatterns", () => {
+		expect(isAllowed("make -j8 && cat VERSION", ["^make\\b"])).toBe(true);
+		expect(isAllowed("cat package.json", ["^make\\b"])).toBe(false);
+	});
+
+	it("returns every candidate the rules are tested against", () => {
+		const candidates = commandCandidates("cd src && grep -n foo a.ts");
+		expect(candidates).toContain("grep -n foo a.ts");
+	});
+
+	it("reports each rule a compound command breaks, not just the first", () => {
+		const violations = findViolations({
+			command: "sed -i 's/a/b/' main.ts && cat main.ts",
+			rules: DEFAULT_RULES,
+			availableTools: ALL_TOOLS,
+		});
+		expect(violations.map((item) => item.ruleId)).toEqual(["read-file", "edit-sed"]);
+		expect(violations.map((item) => item.tool)).toEqual(["read", "edit"]);
+		// Each entry keeps the segment that matched, so the note can quote it.
+		expect(violations[0]?.candidate).toBe("cat main.ts");
+		expect(violations[1]?.candidate).toBe("sed -i 's/a/b/' main.ts");
+	});
+
+	it("lists several corrections in one steer note, without repeating hints", () => {
+		const violations = findViolations({
+			command: "sed -i 's/a/b/' main.ts && cat main.ts",
+			rules: DEFAULT_RULES,
+			availableTools: ALL_TOOLS,
+		});
+		const note = formatSteerNote(violations, TOOL_HINTS);
+		expect(note).toContain("2 built-in tools");
+		expect(note).toContain("`read` (rule read-file)");
+		expect(note).toContain("`edit` (rule edit-sed)");
+		expect(note.match(/offset`\/`limit/g)?.length).toBe(1);
+	});
+
+	it("keeps the single-violation wording for one rule", () => {
+		const violation = findViolation({ command: "cat package.json", rules: DEFAULT_RULES, availableTools: ALL_TOOLS });
+		if (!violation) throw new Error("expected a violation");
+		expect(formatSteerNote(violation, TOOL_HINTS)).toContain("the `read` tool does this job better");
+	});
+
+	it("reads a reason off the allow marker line", () => {
+		expect(stripAllowMarker("# td-allow: bulk rename over 40 files\nsed -i s/a/b/ *.ts", "# td-allow")).toEqual({
+			command: "sed -i s/a/b/ *.ts",
+			reason: "bulk rename over 40 files",
+		});
+		expect(stripAllowMarker("\n# td-allow bulk rename\ncat a.ts", "# td-allow")).toEqual({
+			command: "cat a.ts",
+			reason: "bulk rename",
+		});
+		expect(stripAllowMarker("# td-allow\ncat a.ts", "# td-allow")).toEqual({ command: "cat a.ts", reason: undefined });
+	});
+
+	it("does not treat a longer comment as the marker", () => {
+		expect(stripAllowMarker("# td-allow-me\ncat a.ts", "# td-allow")).toBeUndefined();
+		expect(stripAllowMarker("# td-allow\ncat a.ts", null)).toBeUndefined();
+		expect(stripAllowMarker("cat a.ts # td-allow", "# td-allow")).toBeUndefined();
+	});
+
+	it("adds script advice to rewrite corrections, not to read corrections", () => {
+		const rewrite = findViolations({
+			command: "python3 - <<'EOF'\nopen('a.ts', 'w').write('x')\nEOF",
+			rules: DEFAULT_RULES,
+			availableTools: ALL_TOOLS,
+		});
+		const note = formatSteerNote(rewrite, TOOL_HINTS, scriptAdvice("# td-allow"));
+		expect(note).toContain("put it in a file with `write` and run that file");
+		expect(note).toContain("`# td-allow: why`");
+
+		const read = findViolation({ command: "cat a.ts", rules: DEFAULT_RULES, availableTools: ALL_TOOLS });
+		if (!read) throw new Error("expected a violation");
+		expect(formatSteerNote(read, TOOL_HINTS)).not.toContain("script");
+	});
+});
+
+describe("config", () => {
+	let dir: string;
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "tool-discipline-"));
+		process.env.PI_CODING_AGENT_DIR = dir;
+	});
+
+	afterEach(() => {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("defaults to enabled with the built-in rules", () => {
+		const loaded = loadConfig(dir, false);
+		expect(loaded.config.enabled).toBe(true);
+		expect(loaded.rules.map((rule) => rule.id)).toEqual(DEFAULT_RULES.map((rule) => rule.id));
+		expect(loaded.files.every((file) => file.state === "missing")).toBe(true);
+	});
+
+	it("applies disableRules, user rules and project overrides", () => {
+		writeFileSync(
+			join(dir, "tool-discipline.json"),
+			JSON.stringify({
+				disableRules: ["search-text"],
+				allowPatterns: ["^make\\b"],
+				rules: [{ id: "no-pip", tool: "bash", pattern: "^\\s*pip3?\\s+install", message: "Ask first." }],
+			}),
+		);
+		const project = join(dir, ".pi");
+		require("node:fs").mkdirSync(project, { recursive: true });
+		writeFileSync(join(project, "tool-discipline.json"), JSON.stringify({ mode: "warn", disableRules: ["list-directory"] }));
+
+		const loaded = loadConfig(dir, true);
+		expect(loaded.config.mode).toBe("warn");
+		expect(loaded.rules[0].id).toBe("no-pip");
+		expect(loaded.rules.some((rule) => rule.id === "search-text")).toBe(false);
+		expect(loaded.rules.some((rule) => rule.id === "list-directory")).toBe(false);
+		expect(loaded.config.allowPatterns).toEqual(["^make\\b"]);
+	});
+
+	it("ignores the project file when the project is not trusted", () => {
+		const project = join(dir, ".pi");
+		require("node:fs").mkdirSync(project, { recursive: true });
+		writeFileSync(join(project, "tool-discipline.json"), JSON.stringify({ enabled: false }));
+		expect(loadConfig(dir, false).config.enabled).toBe(true);
+	});
+
+	it("reports invalid JSON and bad rules as warnings instead of throwing", () => {
+		writeFileSync(join(dir, "tool-discipline.json"), "{ not json");
+		const invalid = loadConfig(dir, false);
+		expect(invalid.files[0].state).toBe("invalid");
+		expect(invalid.config.enabled).toBe(true);
+
+		writeFileSync(
+			join(dir, "tool-discipline.json"),
+			JSON.stringify({ rules: [{ tool: "read", pattern: "([", message: "bad" }, { tool: "read" }] }),
+		);
+		const warned = loadConfig(dir, false);
+		expect(warned.warnings.length).toBeGreaterThan(0);
+		expect(warned.config.rules).toEqual([]);
+	});
+});
+
+describe("extension wiring", () => {
+	type Handler = (event: any, ctx: any) => any;
+	let dir: string;
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	let handlers: Map<string, Handler>;
+	let notifications: string[];
+	let activeTools: string[];
+
+	const makePi = () => {
+		handlers = new Map();
+		const pi = {
+			on: (event: string, handler: Handler) => {
+				handlers.set(event, handler);
+				return () => {};
+			},
+			registerCommand: (_name: string, _options: unknown) => {},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		};
+		return pi as never;
+	};
+
+	const makeCtx = () => ({
+		cwd: dir,
+		hasUI: true,
+		isProjectTrusted: () => true,
+		getSystemPrompt: () => "BASE PROMPT",
+		ui: {
+			notify: (message: string) => notifications.push(message),
+			setStatus: () => {},
+		},
+	});
+
+	const load = async () => {
+		notifications = [];
+		activeTools = [...ALL_TOOLS];
+		piToolDiscipline(makePi());
+		const sessionStart = handlers.get("session_start");
+		if (sessionStart) await sessionStart({ type: "session_start" }, makeCtx());
+		return makeCtx();
+	};
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "tool-discipline-"));
+		process.env.PI_CODING_AGENT_DIR = dir;
+	});
+
+	afterEach(() => {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("steers by default: the command runs and the note rides with its output", async () => {
+		await load();
+		const call = await handlers.get("tool_call")!(
+			{ type: "tool_call", toolName: "bash", toolCallId: "call-1", input: { command: "cat package.json" } },
+			makeCtx(),
+		);
+		expect(call).toBeUndefined(); // nothing is refused in steer mode
+		expect(notifications[0]).toContain("steered");
+
+		const result = await handlers.get("tool_result")!({
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "call-1",
+			input: { command: "cat package.json" },
+			content: [{ type: "text", text: '{"name":"demo"}' }],
+			structuredContent: { output: '{"name":"demo"}', exit_code: 0 },
+			details: undefined,
+			isError: false,
+		}, makeCtx());
+
+		// The real output survives untouched; the correction is appended after it.
+		expect(result.content[0].text).toBe('{"name":"demo"}');
+		expect(result.content[1].text).toContain("[pi-tool-discipline]");
+		expect(result.content[1].text).toContain("`read`");
+		expect(result.structuredContent).toEqual({ output: '{"name":"demo"}', exit_code: 0 });
+
+		// Once only: a later result for the same id is untouched.
+		const again = await handlers.get("tool_result")!({
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "call-1",
+			input: { command: "cat package.json" },
+			content: [{ type: "text", text: "again" }],
+			details: undefined,
+			isError: false,
+		}, makeCtx());
+		expect(again).toBeUndefined();
+	});
+
+	it("corrects both halves of a compound command", async () => {
+		await load();
+		const command = "sed -i 's/a/b/' main.ts && cat main.ts";
+		const call = await handlers.get("tool_call")!(
+			{ type: "tool_call", toolName: "bash", toolCallId: "call-2", input: { command } },
+			makeCtx(),
+		);
+		expect(call).toBeUndefined();
+		expect(notifications[0]).toContain("read-file → read, edit-sed → edit");
+
+		const result = await handlers.get("tool_result")!({
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "call-2",
+			input: { command },
+			content: [{ type: "text", text: "done" }],
+			details: undefined,
+			isError: false,
+		}, makeCtx());
+		const note = result.content[1].text;
+		expect(result.content[0].text).toBe("done");
+		expect(note).toContain("`read` (rule read-file)");
+		expect(note).toContain("`edit` (rule edit-sed)");
+	});
+
+	it("refuses the call in mode=block and explains the read tool", async () => {		writeFileSync(join(dir, "tool-discipline.json"), JSON.stringify({ mode: "block" }));
+		await load();
+		const result = await handlers.get("tool_call")!(
+			{ type: "tool_call", toolName: "bash", toolCallId: "1", input: { command: "cat package.json" } },
+			makeCtx(),
+		);
+		expect(result.block).toBe(true);
+		expect(result.reason).toContain("`read`");
+	});
+
+	it("adds no note in mode=warn, only a UI notification", async () => {
+		writeFileSync(join(dir, "tool-discipline.json"), JSON.stringify({ mode: "warn" }));
+		await load();
+		const call = await handlers.get("tool_call")!(
+			{ type: "tool_call", toolName: "bash", toolCallId: "call-9", input: { command: "cat a.ts" } },
+			makeCtx(),
+		);
+		expect(call).toBeUndefined();
+		const result = await handlers.get("tool_result")!({
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "call-9",
+			input: { command: "cat a.ts" },
+			content: [{ type: "text", text: "x" }],
+			details: undefined,
+			isError: false,
+		}, makeCtx());
+		expect(result).toBeUndefined();
+		expect(notifications.length).toBeGreaterThan(0);
+	});
+
+	it("leaves other tools and harmless commands alone", async () => {
+		await load();
+		const handler = handlers.get("tool_call")!;
+		expect(await handler({ toolName: "read", toolCallId: "1", input: { path: "a.ts" } }, makeCtx())).toBeUndefined();
+		expect(await handler({ toolName: "bash", toolCallId: "2", input: { command: "npm test" } }, makeCtx())).toBeUndefined();
+	});
+
+	it("honors the allow marker by stripping it and running the command", async () => {
+		await load();
+		const input = { command: "# td-allow\ncat package.json" };
+		expect(await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "1", input }, makeCtx())).toBeUndefined();
+		expect(input.command).toBe("cat package.json");
+	});
+
+	it("shows the reason written after the allow marker", async () => {
+		await load();
+		const input = { command: "# td-allow: bulk rename over 40 migration files\ncat package.json" };
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "1", input }, makeCtx());
+		expect(input.command).toBe("cat package.json");
+		expect(notifications[0]).toContain("bulk rename over 40 migration files");
+	});
+
+	it("lists the bypass and its reason in /tool-discipline status", async () => {
+		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+		piToolDiscipline({
+			on: (event: string, handler: Handler) => {
+				handlers.set(event, handler);
+				return () => {};
+			},
+			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+				commandHandler = options.handler;
+			},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		} as never);
+		notifications = [];
+		const input = { command: "# td-allow: 40 files, conditional rewrite\nsed -i s/a/b/ *.ts" };
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "1", input }, makeCtx());
+		await commandHandler!("status", makeCtx());
+		expect(notifications.join("\n")).toContain("bypassed this session: 1");
+		expect(notifications.join("\n")).toContain("40 files, conditional rewrite");
+	});
+
+	it("does nothing when a suggested tool is inactive", async () => {
+		await load();
+		activeTools = ["bash"];
+		const result = await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "1", input: { command: "cat package.json" } }, makeCtx());
+		expect(result).toBeUndefined();
+	});
+
+	it("mentions only the tools that are active in the system prompt nudge", async () => {
+		await load();
+		activeTools = ["read", "bash", "edit", "write"];
+		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
+		expect(result.systemPrompt).toContain("`read` tool");
+		expect(result.systemPrompt).not.toContain("`grep` tool");
+	});
+
+	it("activates the tools the rules point at when they are missing", async () => {
+		activeTools = ["read", "bash", "edit", "write"];
+		piToolDiscipline(makePi());
+		notifications = [];
+		await handlers.get("session_start")!({ type: "session_start" }, makeCtx());
+		expect(activeTools).toContain("grep");
+		expect(activeTools).toContain("find");
+		expect(activeTools).toContain("ls");
+		expect(notifications.join()).toContain("activated");
+		expect(notifications.join()).toContain("grep");
+	});
+
+	it("appends the nudge to the system prompt only when enabled", async () => {
+		await load();
+		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
+		expect(result.systemPrompt.startsWith("BASE PROMPT")).toBe(true);
+		expect(result.systemPrompt).toContain("Tool discipline");
+
+		const command = handlers.get("tool_call")!;
+		const steered = await command({ toolName: "bash", toolCallId: "1", input: { command: "cat x" } }, makeCtx());
+		expect(steered).toBeUndefined(); // steer mode never refuses
+		expect(notifications.join()).toContain("steered read-file");
+	});
+
+	it("prompts the model to keep scripts for bulk work in the system prompt", async () => {
+		await load();
+		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
+		expect(result.systemPrompt).toContain("run that file");
+		expect(result.systemPrompt).toContain("`# td-allow: why`");
+	});
+
+	it("persists /tool-discipline off and stops flagging", async () => {
+		await load();
+		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+		const pi = {
+			on: () => () => {},
+			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+				commandHandler = options.handler;
+			},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		};
+		notifications = [];
+		activeTools = [...ALL_TOOLS];
+		piToolDiscipline(pi as never);
+		expect(commandHandler).toBeDefined();
+		await commandHandler!("off", makeCtx());
+		expect(JSON.parse(readFileSync(join(dir, "tool-discipline.json"), "utf8")).enabled).toBe(false);
+	});
+
+	it("answers /tool-discipline test with a dry run", async () => {
+		await load();
+		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+		piToolDiscipline({
+			on: () => () => {},
+			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+				commandHandler = options.handler;
+			},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		} as never);
+		notifications = [];
+		await commandHandler!("test cat package.json", makeCtx());
+		expect(notifications[0]).toContain("FLAG by read-file");
+	});
+
+	it("persists /tool-discipline mode block", async () => {
+		await load();
+		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+		piToolDiscipline({
+			on: () => () => {},
+			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+				commandHandler = options.handler;
+			},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		} as never);
+		notifications = [];
+		await commandHandler!("mode block", makeCtx());
+		expect(JSON.parse(readFileSync(join(dir, "tool-discipline.json"), "utf8")).mode).toBe("block");
+	});
+});
