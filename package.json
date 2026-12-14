@@ -6,7 +6,7 @@
   "keywords": ["pi-package", "pi-extension", "guardrails", "llm-agents", "tool-use", "shell-parsing"],
   "type": "module",
   "pi": {
-    "extensions": ["./index.ts"]
+    "extensions": ["./src/index.ts"]
   },
   "scripts": {
     "test": "bun test"

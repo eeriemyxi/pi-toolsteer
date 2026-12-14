@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { DEFAULT_RULES, type Rule } from "./rules.ts";
+import { DEFAULT_RULES, type Rule } from "./rules/index.ts";
 
 export interface DisciplineConfig {
 	/** Master switch. `/tool-discipline off` persists this. */

@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "./config.ts";
-import piToolDiscipline from "./index.ts";
-import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "./matcher.ts";
-import { DEFAULT_RULES, scriptAdvice, TOOL_HINTS } from "./rules.ts";
+import { loadConfig } from "../src/config.ts";
+import piToolDiscipline from "../src/index.ts";
+import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "../src/matcher/index.ts";
+import { DEFAULT_RULES, scriptAdvice, TOOL_HINTS } from "../src/rules/index.ts";
 
 const ALL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
 

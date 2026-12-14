@@ -67,7 +67,7 @@ mkdir -p ~/.pi/agent/extensions
 git clone https://github.com/eeriemyxi/pi-tool-discipline ~/.pi/agent/extensions/pi-tool-discipline
 ```
 
-`package.json` declares `pi.extensions: ["./index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies.
+`package.json` declares `pi.extensions: ["./src/index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies, and discovery is one level deep, so only the manifest-declared entry is picked up — the modules under `src/` are loaded through it.
 
 ## Built-in rules
 
@@ -192,7 +192,17 @@ cd pi-tool-discipline
 bun test
 ```
 
-`bun test` needs no build step; the extension runs from TypeScript source. To exercise a local checkout while editing, keep it inside `~/.pi/agent/extensions/` (auto-discovered) or pass it per run with `pi -e ./index.ts`.
+`bun test` needs no build step; the extension runs from TypeScript source. To exercise a local checkout while editing, keep it inside `~/.pi/agent/extensions/` (auto-discovered) or pass it per run with `pi -e ./src/index.ts`.
+
+Layout:
+
+```
+src/index.ts          # entry point (package.json pi.extensions)
+src/config.ts         # global + project config load/save
+src/matcher/index.ts  # rule evaluation over shell candidates
+src/matcher/          # detectors.ts, shell-tokenize.ts
+test/matcher.test.ts  # bun test
+```
 
 The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/tool-discipline` commands.
 

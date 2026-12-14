@@ -9,8 +9,8 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type DisciplineConfig, type LoadedConfig, loadConfig, saveGlobalConfig } from "./config.ts";
-import { findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker, type Violation } from "./matcher.ts";
-import { type Rule, SCRIPT_RULES, scriptAdvice, TOOL_HINTS } from "./rules.ts";
+import { findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker, type Violation } from "./matcher/index.ts";
+import { type Rule, SCRIPT_RULES, scriptAdvice, TOOL_HINTS } from "./rules/index.ts";
 
 const STATUS_KEY = "pi-tool-discipline";
 

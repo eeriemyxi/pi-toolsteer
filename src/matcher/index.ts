@@ -9,7 +9,7 @@
  * 3. First hit wins.
  */
 import { detectInterpreterWrite } from "./detectors.ts";
-import type { DetectorId, Rule } from "./rules.ts";
+import type { DetectorId, Rule } from "../rules/index.ts";
 import {
 	extractFlatShellCommandSegments,
 	extractLeadingCdTarget,
