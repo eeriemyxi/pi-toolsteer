@@ -46,19 +46,28 @@ Instead of: cat package.json
 
 ## Install
 
-Put this directory in Pi's global extensions folder so it is auto-discovered and reloadable with `/reload`:
+As a Pi package — the source is recorded in `~/.pi/agent/settings.json`, fetched on start, and reconciled on `/reload`:
 
 ```bash
-git clone <this repo> ~/.pi/agent/extensions/pi-tool-discipline
+pi install git:github.com/eeriemyxi/pi-tool-discipline
 ```
 
-`package.json` declares `pi.extensions: ["./index.ts"]`, so the whole folder loads as one extension. To try it for a single run without installing:
+Then update with `pi update --extensions` and remove with `pi remove git:github.com/eeriemyxi/pi-tool-discipline`.
+
+Try it for one run without touching your settings (append `@<tag-or-sha>` to pin a ref):
 
 ```bash
-pi -e ~/.pi/agent/extensions/pi-tool-discipline/index.ts
+pi -e git:github.com/eeriemyxi/pi-tool-discipline
 ```
 
-There are no runtime dependencies.
+Or clone it into Pi's global extensions folder, the better choice if you want to edit rules locally — it loads as a plain extension and `/reload` picks up your changes:
+
+```bash
+mkdir -p ~/.pi/agent/extensions
+git clone https://github.com/eeriemyxi/pi-tool-discipline ~/.pi/agent/extensions/pi-tool-discipline
+```
+
+`package.json` declares `pi.extensions: ["./index.ts"]`, so the whole folder loads as one extension either way. There are no runtime dependencies.
 
 ## Built-in rules
 
@@ -175,6 +184,18 @@ A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`)
 
 `on`, `off` and `mode` write to the global config file and keep other fields intact. `test` prints the exact note or block reason the model would receive, which makes it the quickest way to check a new rule or a suspected false positive.
 
+## Development
+
+```bash
+git clone https://github.com/eeriemyxi/pi-tool-discipline
+cd pi-tool-discipline
+bun test
+```
+
+`bun test` needs no build step; the extension runs from TypeScript source. To exercise a local checkout while editing, keep it inside `~/.pi/agent/extensions/` (auto-discovered) or pass it per run with `pi -e ./index.ts`.
+
+The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/tool-discipline` commands.
+
 ## Requirements and limits
 
 - Needs Pi with the `read`, `edit`, `write`, `grep`, `find`, `ls` and `bash` tools available; a rule only fires when its tool is active.
@@ -184,11 +205,3 @@ A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`)
 - `interp-script-write` is a heuristic scanner, not a shell interpreter; it looks for file-mutating calls in inline scripts.
 - A rule whose pattern matches the whole line can still fire on a heredoc-fed command that per-segment matching would have skipped (`grep x <<EOF`). Upstream has the same behaviour; `cat` does not.
 - One rule message still says `glob` for the tool this Pi build calls `find`.
-
-## Tests
-
-```bash
-bun test
-```
-
-The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/tool-discipline` commands.
