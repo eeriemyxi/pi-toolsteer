@@ -1,0 +1,94 @@
+name: Publish
+
+# Publishes to npm via trusted publishing (OIDC). No NPM_TOKEN secret is used:
+# GitHub mints a short-lived identity token, npm verifies it against the
+# trusted-publisher entry for this repo, and the publish is signed with provenance.
+#
+# Setup on npmjs.com > package > Settings > Trusted publishing:
+#   Provider:        GitHub Actions
+#   Organization:    eeriemyxi
+#   Repository:      pi-toolsteer
+#   Workflow name:   publish.yml
+#   Environment:     (leave empty, or set it here and in the job below)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Test and check tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # No install step on purpose: the extension is published as TypeScript
+      # source and `bun test` needs no runtime dependencies.
+      - name: Test
+        run: bun test
+
+      - name: Tag matches package.json version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $pkg" >&2
+            exit 1
+          fi
+          echo "Publishing $pkg"
+
+      - name: Version is not already on the registry
+        run: |
+          pkg="$(node -p "require('./package.json').version")"
+          if npm view "pi-toolsteer@$pkg" version >/dev/null 2>&1; then
+            echo "pi-toolsteer@$pkg is already published" >&2
+            exit 1
+          fi
+
+  publish:
+    name: npm publish
+    needs: verify
+    runs-on: ubuntu-latest
+    # Uncomment together with the npm trusted-publisher environment setting if
+    # you want a manual approval gate before publishing.
+    # environment: npm
+    permissions:
+      contents: read
+      id-token: write # required for OIDC trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # Trusted publishing needs npm >= 11.5.1. Node 24 ships a new enough npm,
+      # but pin it explicitly so the requirement is visible.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          # Deliberately no registry-url: setup-node would write an empty
+          # _authToken into .npmrc and npm would then skip the OIDC flow.
+      - name: npm version
+        run: |
+          npm install -g npm@11
+          npm --version
+
+      - name: Publish
+        run: npm publish --provenance --access public
