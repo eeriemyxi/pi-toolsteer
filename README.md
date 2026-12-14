@@ -1,6 +1,6 @@
 # pi-tool-discipline
 
-A Pi extension that watches the model's shell calls and corrects the ones a built-in tool already does better. It is a port of [Oh My Pi](https://github.com/can1357/oh-my-pi)'s bash interceptor, reworked to steer rather than gate by default.
+A Pi extension that watches the model's shell calls and corrects the ones a built-in tool already does better. It is a port of [Oh My Pi's bash interceptor](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/tools/bash-interceptor.ts), reworked to steer rather than gate by default.
 
 Pi gives its model dedicated tools for reading files, searching, globbing, listing and editing, plus a general-purpose `bash`. Models still reach for `cat`, `grep`, `sed -i`, `echo > file`, or a `python3` heredoc that rewrites files. `pi-tool-discipline` inspects each shell command before it runs, matches it against a rule set, and points at the tool that should have been called. In `block` mode it refuses the call.
 
