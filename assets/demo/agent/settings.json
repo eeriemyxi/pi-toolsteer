@@ -1,0 +1,7 @@
+{
+  "theme": "dark",
+  "quietStartup": "header",
+  "defaultProvider": "demo",
+  "defaultModel": "demo-model",
+  "lastChangelogVersion": "1.10.0"
+}
