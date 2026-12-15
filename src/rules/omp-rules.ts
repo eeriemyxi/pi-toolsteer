@@ -3,8 +3,9 @@
  * `packages/coding-agent/src/exec/settings.ts` (`DEFAULT_BASH_INTERCEPTOR_RULES`).
  *
  * The patterns are byte-identical to upstream so their test suite still describes this
- * behaviour. Rule ids, the suggested tool names (OMP calls Pi's `find` "glob"), and the
- * wording of the messages are adapted for Pi; OMP's two named-service rules are dropped
+ * behaviour. Rule ids, the suggested tool names, and the wording of the messages are
+ * adapted for Pi: OMP's `glob` tool is Pi's `find`, and every message names Pi's tool
+ * (`find`, `grep`, `read`), never OMP's. OMP's two named-service rules are dropped
  * because Pi's bash tool has no long-running service mode.
  *
  * Do not "tidy" these regular expressions: they encode shell-lexing edge cases (fd
@@ -37,7 +38,7 @@ export const OMP_RULES: readonly OmpRule[] = [
     id: "find-files",
     tool: "find",
     pattern: "^\\s*(find|fd|locate)\\s+.*(-name|-iname|-type|--type|-glob)",
-    message: "Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob patterns.",
+    message: "Use the `find` tool instead of find/fd. It respects .gitignore and is faster for glob patterns.",
   },
   {
     id: "edit-sed",

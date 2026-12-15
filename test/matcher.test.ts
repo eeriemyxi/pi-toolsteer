@@ -12,8 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 import piToolSteer from "../src/index.ts";
+import { detectInterpreterWrite } from "../src/matcher/detectors.ts";
 import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "../src/matcher/index.ts";
-import { DEFAULT_RULES, scriptAdvice, TOOL_HINTS } from "../src/rules/index.ts";
+import { DEFAULT_RULES, type Rule, scriptAdvice, TOOL_HINTS } from "../src/rules/index.ts";
 
 const ALL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
 
@@ -286,6 +287,106 @@ describe("pi-only rules", () => {
 		expect(suggested("ls -la src")).toBe("ls");
 		// Not a listing: the output is consumed by another command.
 		expect(suggested("ls | wc -l")).not.toBe("ls");
+	});
+});
+
+/**
+ * The parameter sets of pi 1.10.0's tools, copied from `dist/core/tools/*.js`. A string the model
+ * reads must not name a parameter this build does not accept, so the schema lives here as a
+ * literal and the invariant tests check every hint against it.
+ */
+const SCHEMA_PARAMS: Record<string, readonly string[]> = {
+	read: ["path", "offset", "limit"],
+	grep: ["pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"],
+	find: ["pattern", "path", "limit"],
+	ls: ["path", "limit"],
+	edit: ["path", "edits", "oldText", "newText"],
+	write: ["path", "content"],
+	bash: ["command", "timeout"],
+	powershell: ["command", "timeout"],
+};
+
+/** The tool a `Use the \`x\` tool` message names, or `undefined` when it does not open that way. */
+function messageTool(message: string): string | undefined {
+	return /^Use the `([a-z_]+)` tool/.exec(message.replace(/\s+/g, " "))?.[1];
+}
+
+/** Everything wrong with one rule's message, as a list of readable problems. */
+function ruleProblems(rule: Pick<Rule, "tool" | "message">): string[] {
+	if (!SCHEMA_PARAMS[rule.tool]) return [`rule ${rule.tool}: no such pi tool`];
+	const named = messageTool(rule.message);
+	if (!named) return [`message does not open with \`Use the <tool> tool\`: ${rule.message}`];
+	return named === rule.tool ? [] : [`message names ${named}, rule tool is ${rule.tool}`];
+}
+
+/** Backticked identifiers in a hint that are neither a pi tool nor a parameter of this one. */
+function hintProblems(tool: string, hint: string): string[] {
+	const params = SCHEMA_PARAMS[tool] ?? [];
+	const problems: string[] = [];
+	for (const span of hint.match(/`([^`]+)`/g) ?? []) {
+		for (const token of span.slice(1, -1).split(/[^A-Za-z_]+/)) {
+			if (!token) continue;
+			if (SCHEMA_PARAMS[token] || params.includes(token)) continue;
+			problems.push(token);
+		}
+	}
+	return problems;
+}
+
+/** Every backticked identifier in a hint must be a pi tool or a parameter of the hinted tool. */
+describe("tool names and parameters match pi", () => {
+	const detectorProbes = [
+		'python3 -c "open(\'a.txt\', \'w\').write(\'x\')"',
+		'python3 -c "import subprocess; subprocess.run([\'ls\'])"',
+	];
+
+	it("opens every message with the tool the rule suggests", () => {
+		const problems = DEFAULT_RULES.filter((rule) => !rule.detector).flatMap(ruleProblems);
+		expect(problems).toEqual([]);
+	});
+
+	it("has a hint for every tool a rule can name, and only real parameters in it", () => {
+		const reachable = new Set(DEFAULT_RULES.map((rule) => rule.tool));
+		for (const probe of detectorProbes) {
+			const finding = detectInterpreterWrite(probe);
+			if (finding) reachable.add(finding.tool);
+		}
+		// Every hinted tool must exist in this pi build. A rule only needs a hint for tools it can
+		// name, and every shell tool watched by the extension is hinted so a finding never comes
+		// out without one; a key like `glob` would fail here.
+		const unknownKeys = Object.keys(TOOL_HINTS).filter((tool) => !SCHEMA_PARAMS[tool]);
+		expect(unknownKeys).toEqual([]);
+
+		const unhinted = [...reachable].filter((tool) => !TOOL_HINTS[tool]);
+		expect(unhinted).toEqual([]);
+
+		const problems = Object.entries(TOOL_HINTS).flatMap(([tool, hint]) =>
+			hintProblems(tool, hint).map((token) => `${tool}: no parameter \`${token}\``),
+		);
+		expect(problems).toEqual([]);
+	});
+
+	it("fails on a message naming OMP's glob instead of pi's find", () => {
+		expect(messageTool("Use the `glob` tool instead of find/fd.")).toBe("glob");
+		const problems = ruleProblems({ tool: "find", message: "Use the `glob` tool instead of find/fd." });
+		expect(problems).toEqual(["message names glob, rule tool is find"]);
+	});
+
+	it("fails on a hint naming a parameter pi does not have", () => {
+		expect(hintProblems("grep", TOOL_HINTS.grep ?? "")).toEqual([]);
+		expect(
+			hintProblems("grep", "`grep` takes `pattern` plus optional `path`, `include` and `ignoreCase`;"),
+		).toEqual(["include"]);
+		expect(hintProblems("ls", "`ls` takes `path` plus optional `ignore` globs.")).toEqual(["ignore"]);
+	});
+
+	it("gives the interpreter detector a message that follows its tool", () => {
+		const rewrite = detectInterpreterWrite('python3 -c "open(\'a\', \'w\').write(\'x\')"');
+		expect(rewrite?.tool).toBe("edit");
+		expect(messageTool(rewrite?.message ?? "")).toBe("edit");
+		const shelled = detectInterpreterWrite('python3 -c "import subprocess; subprocess.run([\'ls\'])"');
+		expect(shelled?.tool).toBe("bash");
+		expect(messageTool(shelled?.message ?? "")).toBe("bash");
 	});
 });
 

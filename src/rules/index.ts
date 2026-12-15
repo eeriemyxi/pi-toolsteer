@@ -33,14 +33,19 @@ export interface Rule {
 /** Extra tool-usage guidance appended to a block reason for specific tools. */
 export const TOOL_HINTS: Record<string, string> = {
 	read: "`read` takes `path` plus optional `offset`/`limit`; call it once per file (parallel calls are fine).",
-	grep: "`grep` takes `pattern` plus optional `path`, `include` and `ignoreCase`; it reports file, line and match so the user can jump to it.",
-	find: "`find` takes a glob `pattern` plus optional `path`.",
-	ls: "`ls` takes `path` plus optional `ignore` globs.",
+	grep: "`grep` takes `pattern` plus optional `path`, `glob`, `ignoreCase`, `context` and `limit`; it reports file, line and match so the user can jump to it.",
+	find: "`find` takes a glob `pattern` plus optional `path` and `limit`.",
+	ls: "`ls` takes `path` plus optional `limit`.",
 	edit: "`edit` takes `path` and `edits: [{ oldText, newText }]` - several disjoint edits in one call, each `oldText` an exact, unique match.",
 	write: "`write` takes `path` and `content` and replaces the whole file; use `edit` for targeted changes.",
+	bash: "`bash` takes `command` plus optional `timeout`.",
+	powershell: "`powershell` takes `command` plus optional `timeout`.",
 };
 
-const PYTHON_OR_JS_WRITE_HINT =
+/**
+ * The extra line for a scripted rewrite: no diff, no exact-match guarantee.
+ */
+export const PYTHON_OR_JS_WRITE_HINT =
 	"A scripted rewrite leaves no diff for the user to review and silently loses the exact-match guarantee.";
 
 /**

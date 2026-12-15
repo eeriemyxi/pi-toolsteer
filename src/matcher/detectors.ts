@@ -6,12 +6,19 @@
  * tell a file rewrite from a read-only transform — a small scanner can: find a command position
  * that invokes an interpreter with inline code, then look for a file-mutating call in that code.
  */
+import { PYTHON_OR_JS_WRITE_HINT } from "../rules/index.ts";
 
 export interface DetectorFinding {
 	/** Pi tool that should have been used instead. */
 	tool: string;
 	/** Extra explanation appended to the rule message. */
 	detail: string;
+	/**
+	 * Rule message for this finding. A detector can pick a different tool per hit, so the
+	 * message has to follow the tool: `edit` for a scripted rewrite, `bash` for a script that
+	 * shells out.
+	 */
+	message: string;
 }
 
 /** Interpreters that accept a script on stdin (`-`) or inline (`-c`, `-e`, `--eval`). */
@@ -157,7 +164,11 @@ export function detectInterpreterWrite(command: string): DetectorFinding | undef
 		const evidence = mutator ? mutator[1] : shelledOutEdit ? "shelled-out in-place edit" : ".write()";
 		// Shelling out from inside a script is a `bash` call wearing a costume.
 		const tool = evidence === "subprocess" || shelledOutEdit ? "bash" : "edit";
-		return { tool, detail: `Detected ${evidence} inside an inline ${bare} script.` };
+		const message =
+			tool === "bash"
+				? "Use the `bash` tool instead of shelling out from inside an inline interpreter script."
+				: `Use the \`edit\` tool instead of rewriting files inside an interpreter script. ${PYTHON_OR_JS_WRITE_HINT}`;
+		return { tool, detail: `Detected ${evidence} inside an inline ${bare} script.`, message };
 	}
 	return undefined;
 }

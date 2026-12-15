@@ -145,7 +145,7 @@ export function findViolations(input: MatchInput): Violation[] {
 			violations.push({
 				ruleId: rule.id,
 				tool,
-				message: rule.message,
+				message: hit.finding.message ?? rule.message,
 				detail: hit.finding.detail,
 				candidate: hit.variant,
 			});
