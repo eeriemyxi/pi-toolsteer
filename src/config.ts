@@ -8,7 +8,7 @@
  * Every field is optional. Arrays merge (global first, then project); scalars and the user
  * rule list are overridden by the project file.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DEFAULT_RULES, type Rule } from "./rules/index.ts";
@@ -60,7 +60,7 @@ export interface ToolsteerConfig {
 export const DEFAULT_CONFIG: ToolsteerConfig = {
 	enabled: true,
 	mode: "steer",
-	tools: ["bash"],
+	tools: ["bash", "powershell"],
 	disableRules: [],
 	rules: [],
 	allowPatterns: [],
@@ -251,11 +251,14 @@ export function loadConfig(cwd: string, projectTrusted: boolean): LoadedConfig {
 /** Merge a patch into the global config file, keeping fields this extension does not know. */
 export function saveGlobalConfig(patch: Record<string, unknown>): { path: string; error?: string } {
 	const path = globalConfigPath();
+	const temp = `${path}.tmp`;
 	try {
 		const existing = readJsonFile(path);
 		const next: Record<string, unknown> = { ...(existing.value ?? {}), ...patch };
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+		// Write then rename: a crash mid-write cannot leave a truncated config behind.
+		writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+		renameSync(temp, path);
 		return { path };
 	} catch (error) {
 		return { path, error: error instanceof Error ? error.message : String(error) };

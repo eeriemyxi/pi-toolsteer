@@ -7,10 +7,10 @@
  * and the `tool_call` wiring, including `steer` notes for compound commands.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, saveGlobalConfig } from "../src/config.ts";
 import piToolSteer from "../src/index.ts";
 import { detectInterpreterWrite } from "../src/matcher/detectors.ts";
 import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "../src/matcher/index.ts";
@@ -527,6 +527,18 @@ describe("config", () => {
 		expect(loadConfig(dir, false).config.enabled).toBe(true);
 	});
 
+	it("watches bash and powershell by default", () => {
+		expect(loadConfig(dir, false).config.tools).toEqual(["bash", "powershell"]);
+	});
+
+	it("writes the config through a temporary file, never a truncated one", () => {
+		saveGlobalConfig({ mode: "block" });
+		saveGlobalConfig({ enabled: false });
+		const written = JSON.parse(readFileSync(join(dir, "toolsteer.json"), "utf8"));
+		expect(written).toEqual({ mode: "block", enabled: false });
+		expect(existsSync(join(dir, "toolsteer.json.tmp"))).toBe(false);
+	});
+
 	it("reports invalid JSON and bad rules as warnings instead of throwing", () => {
 		writeFileSync(join(dir, "toolsteer.json"), "{ not json");
 		const invalid = loadConfig(dir, false);
@@ -701,6 +713,26 @@ describe("extension wiring", () => {
 		expect(await handler({ toolName: "bash", toolCallId: "2", input: { command: "npm test" } }, makeCtx())).toBeUndefined();
 	});
 
+	it("inspects the powershell tool too, since it takes a `command` as well", async () => {
+		await load();
+		await handlers.get("tool_call")!(
+			{ toolName: "powershell", toolCallId: "1", input: { command: "cat package.json" } },
+			makeCtx(),
+		);
+		expect(notifications[0]).toContain("read-file → read");
+	});
+
+	it("says warned, not steered, in mode=warn", async () => {
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ mode: "warn" }));
+		await load();
+		await handlers.get("tool_call")!(
+			{ toolName: "bash", toolCallId: "1", input: { command: "cat a.ts" } },
+			makeCtx(),
+		);
+		expect(notifications[0]).toContain("warned");
+		expect(notifications[0]).not.toContain("steered");
+	});
+
 	it("honors the allow marker by stripping it and running the command", async () => {
 		await load();
 		const input = { command: "# td-allow\ncat package.json" };
@@ -765,6 +797,30 @@ describe("extension wiring", () => {
 		expect(activeTools).toContain("ls");
 		expect(notifications.join()).toContain("activated");
 		expect(notifications.join()).toContain("grep");
+	});
+
+	it("activates rule tools again on /toolsteer reload", async () => {
+		await load();
+		activeTools = ["bash"];
+		let commandHandler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+		piToolSteer({
+			on: (event: string, handler: Handler) => {
+				handlers.set(event, handler);
+				return () => {};
+			},
+			registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+				commandHandler = options.handler;
+			},
+			getActiveTools: () => activeTools,
+			getAllTools: () => ALL_TOOLS.map((name) => ({ name })),
+			setActiveTools: (names: string[]) => {
+				activeTools = names;
+			},
+		} as never);
+		notifications = [];
+		await commandHandler!("reload", makeCtx());
+		expect(activeTools).toContain("read");
+		expect(notifications.join()).toContain("activated");
 	});
 
 	it("appends the nudge to the system prompt only when enabled", async () => {

@@ -14,6 +14,23 @@ import { type Rule, SCRIPT_RULES, scriptAdvice, TOOL_HINTS } from "./rules/index
 
 const STATUS_KEY = "pi-toolsteer";
 
+/** First sentence of a message, flattened, so a bullet stays one line. */
+function firstSentence(message: string): string {
+	return message.replace(/\s+/g, " ").split(/(?<=\.)\s/)[0];
+}
+
+/**
+ * The bullet for one rule: its own opening sentence when that sentence names its tool, otherwise
+ * the tool's usage hint. A detector rule can report a different tool per hit, and a user rule may
+ * word its message freely, so the invariant is checked rather than assumed.
+ */
+function nudgeBullet(rule: Rule): string {
+	const sentence = firstSentence(rule.message);
+	const named = /^Use the `([a-z_]+)` tool/.exec(sentence)?.[1];
+	if (named === rule.tool) return sentence;
+	return TOOL_HINTS[rule.tool] ?? sentence;
+}
+
 /** Built from the enabled rules and the active tool set, so it never names a tool that is off. */
 function buildNudge(
 	rules: readonly Rule[],
@@ -24,7 +41,7 @@ function buildNudge(
 	const bullets: string[] = [];
 	for (const rule of rules) {
 		if (!activeTools.includes(rule.tool)) continue;
-		const sentence = rule.message.replace(/\s+/g, " ").split(/(?<=\.)\s/)[0];
+		const sentence = nudgeBullet(rule);
 		if (seen.has(sentence)) continue;
 		seen.add(sentence);
 		bullets.push(`- ${sentence}`);
@@ -65,7 +82,8 @@ function scriptFooter(config: ToolsteerConfig, violations: readonly Violation[])
 	return scriptAdvice(config.allowMarker);
 }
 
-interface Bypass {	command: string;
+interface Bypass {
+	command: string;
 	reason?: string;
 }
 
@@ -100,7 +118,7 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 
 	const report = (ctx: ExtensionContext, violations: readonly Violation[]): void => {
 		if (!loaded.config.notify || !ctx.hasUI) return;
-		const verb = loaded.config.mode === "block" ? "blocked" : "steered";
+		const verb = loaded.config.mode === "block" ? "blocked" : loaded.config.mode === "warn" ? "warned" : "steered";
 		const rules = violations.map((item) => `${item.ruleId} → ${item.tool}`).join(", ");
 		ctx.ui.notify(`pi-toolsteer: ${verb} ${rules}`, "warning");
 	};
@@ -118,13 +136,18 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 		return wanted;
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
-		reload(ctx.cwd, ctx.isProjectTrusted());
+	/** Activate rule tools for the UI and tell the user what was added. */
+	const activateForUi = (ctx: ExtensionContext): void => {
 		const activated = ensureSuggestedTools();
-		renderStatus(ctx);
 		if (ctx.hasUI && activated.length > 0) {
 			ctx.ui.notify(`pi-toolsteer: activated ${activated.join(", ")} so their rules can fire`, "info");
 		}
+	};
+
+	pi.on("session_start", async (_event, ctx) => {
+		reload(ctx.cwd, ctx.isProjectTrusted());
+		activateForUi(ctx);
+		renderStatus(ctx);
 		if (ctx.hasUI) {
 			for (const warning of loaded.warnings) ctx.ui.notify(`pi-toolsteer: ${warning}`, "warning");
 			const invalid = loaded.files.filter((file) => file.state === "invalid");
@@ -258,6 +281,7 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 						ctx.ui.notify(`pi-toolsteer: could not write ${saved.path}: ${saved.error}`, "error");
 						return;
 					}
+					activateForUi(ctx);
 					ctx.ui.notify(`pi-toolsteer: ${enabled ? "enabled" : "disabled"} (saved to ${saved.path})`, "info");
 					return;
 				}
@@ -273,6 +297,7 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 						ctx.ui.notify(`pi-toolsteer: could not write ${saved.path}: ${saved.error}`, "error");
 						return;
 					}
+					activateForUi(ctx);
 					ctx.ui.notify(`pi-toolsteer: mode ${mode} (saved to ${saved.path})`, "info");
 					return;
 				}
@@ -280,6 +305,7 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 					ctx.ui.notify(describeRules(loaded), "info");
 					return;
 				case "reload":
+					activateForUi(ctx);
 					ctx.ui.notify(
 						`pi-toolsteer: reloaded ${loaded.rules.length} rules from ${describeFiles(loaded)}`,
 						"info",
@@ -317,7 +343,7 @@ function describeStatus(loaded: LoadedConfig, stats: Stats, activeTools: readonl
 		`allowed by allowPatterns: ${stats.allowed}`,
 		`config: ${describeFiles(loaded)}`,
 	];
-	if (config.ensureSuggestedTools) lines.push("rule tools are activated on session start when missing");
+	if (config.ensureSuggestedTools) lines.push("rule tools are activated on session start, reload, and /toolsteer on/mode when missing");
 	if (config.allowMarker) {
 		lines.push(`escape hatch: \`${config.allowMarker}\` or \`${config.allowMarker}: why\` on the first line runs the rest unchecked`);
 	}
