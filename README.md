@@ -93,6 +93,12 @@ Rules are evaluated in order. A command can match several rules; the first four 
 | `edit-awk` | `awk -i inplace` | `edit` |
 | `write-redirect` | `echo`/`printf`/`cat <<` writing into a file, excluding `/dev/null`, `/dev/stdout` and friends | `write` |
 | `list-directory` | a bare `ls`, only when the whole command is just the listing | `ls` |
+| `tree` | `tree`, only when the whole command is just the listing | `ls` |
+| `read-file-ext` | `bat`, `batcat`, `nl`, `tac` | `read` |
+| `read-image` | `open`, `xdg-open`, `feh`, `chafa`, `imgcat` and similar on an image file | `read` |
+| `sed-read` | a range read: `sed -n`, `sed --quiet`, `sed --silent` | `read` |
+| `find-any` | a plain `find`, `fd` or `locate`, after the `-name`/`-type` search above | `find` |
+| `write-tee` | `... \| tee file`, excluding `tee /dev/null` and a bare `... \| tee` | `write` |
 
 `/toolsteer rules` lists the ids with their target tools.
 
@@ -103,7 +109,7 @@ Rules are evaluated in order. A command can match several rules; the first four 
 - A stage fed by a pipe or heredoc is skipped: `… | grep x` has no file-tool equivalent.
 - Heredoc bodies are masked instead of scanned as shell code, so commands after a heredoc stay visible.
 - A bare `ls` is only flagged when nothing else is on the line: `ls | wc -l` needs the shell.
-- A rule whose suggested tool is not active never fires. At session start the extension activates the missing tools (by default `grep`, `find`, `ls`) and notifies you when it does.
+- A rule whose suggested tool is not active never fires. At session start, and again on `/toolsteer reload`, the extension activates the missing tools (by default `grep`, `find`, `ls`) and notifies you when it does.
 - Read-only inline scripts pass: `python3 -m pytest`, `python3 script.py`, `node build.mjs`, `python3 -c "print(open('a').read())"`.
 
 ## When a script is the right tool
@@ -163,11 +169,24 @@ If you used this extension under its old name, move `tool-discipline.json` to `t
 }
 ```
 
+A rule only fires while its tool is active, so a rule for a tool an optional package provides is opt-in. With [pi-web-access](https://github.com/eeriemyxi/pi-web-access) installed and `fetch_content` enabled, this one sends page reads to it instead of `curl`/`wget`:
+
+```json
+{
+  "id": "fetch-url",
+  "tool": "fetch_content",
+  "pattern": "^\\s*(?:curl|wget)\\s+(?![^\\n]*(?:-X|--request|-d|--data|-F|--form))[^\\n]*https?://",
+  "message": "Use the `fetch_content` tool instead of curl/wget to read a page."
+}
+```
+
+It is not on by default: `curl` against a localhost API is legitimate, and the lookaheads only skip obvious request-building flags, not every case.
+
 | Field | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Master switch; `/toolsteer off` persists it |
 | `mode` | `"steer"` | `steer`, `warn` or `block` |
-| `tools` | `["bash"]` | Tool names whose `command` input is inspected |
+| `tools` | `["bash", "powershell"]` | Tool names whose `command` input is inspected; add your own shell tool here |
 | `disableRules` | `[]` | Built-in rule ids to switch off |
 | `rules` | `[]` | Extra rules, evaluated before the built-in ones |
 | `allowPatterns` | `[]` | Regexes that let a matching command through untouched |
@@ -214,14 +233,13 @@ src/matcher/          # detectors.ts, shell-tokenize.ts
 test/matcher.test.ts  # bun test
 ```
 
-The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/toolsteer` commands.
+The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/toolsteer` commands. One block is an invariant check against Pi's own tool schemas: every correction opens with the tool it suggests, and every parameter named in a hint exists in that tool's schema, so a renamed tool or parameter fails the suite instead of reaching the model.
 
 ## Requirements and limits
 
-- Needs Pi with the `read`, `edit`, `write`, `grep`, `find`, `ls` and `bash` tools available; a rule only fires when its tool is active.
-- Only tool calls whose input contains a `command` string are inspected, and only for the tools listed in `tools` (`bash` alone by default). Shell commands you type yourself are unaffected.
+- Needs Pi with the `read`, `edit`, `write`, `grep`, `find`, `ls`, `bash` and `powershell` tools available; a rule only fires when its tool is active. `powershell` is Pi's Windows shell tool; it takes a `command` like `bash`, so the same rules inspect it.
+- Only tool calls whose input contains a `command` string are inspected, and only for the tools listed in `tools` (`bash` and `powershell` by default). Shell commands you type yourself are unaffected. A custom shell tool is not watched until you add its name to `tools`.
 - `steer` and `warn` never stop a command: its side effects happen, and only the correction follows.
 - At most four violations are reported per call.
 - `interp-script-write` is a heuristic scanner, not a shell interpreter; it looks for file-mutating calls in inline scripts.
 - A rule whose pattern matches the whole line can still fire on a heredoc-fed command that per-segment matching would have skipped (`grep x <<EOF`). Upstream has the same behaviour; `cat` does not.
-- One rule message still says `glob` for the tool this Pi build calls `find`.
