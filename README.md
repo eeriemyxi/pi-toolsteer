@@ -36,6 +36,8 @@ A compound command gets one note listing each tool it should have used:
 | `warn` | yes | no | yes |
 | `block` | no | yes, as the tool error | yes |
 
+In `steer` mode a rule corrects at most `maxNotesPerRule` commands per session (default 3), and only the first note carries the usage hint: after that the correction is one line, then silent. A repeated correction costs context without changing the next call.
+
 A refusal in `block` mode:
 
 ```text
@@ -79,7 +81,7 @@ git clone https://github.com/eeriemyxi/pi-toolsteer ~/.pi/agent/extensions/pi-to
 
 ## Built-in rules
 
-Rules are evaluated in order. A command can match several rules; the first four matches are reported.
+Rules are evaluated in order. A command can match several rules; the first four matches are reported, and a tool is named once even when two rules agree.
 
 | Rule | Catches | Suggested tool |
 |---|---|---|
@@ -109,6 +111,10 @@ Rules are evaluated in order. A command can match several rules; the first four 
 - A stage fed by a pipe or heredoc is skipped: `… | grep x` has no file-tool equivalent.
 - Heredoc bodies are masked instead of scanned as shell code, so commands after a heredoc stay visible.
 - A bare `ls` is only flagged when nothing else is on the line: `ls | wc -l` needs the shell.
+- A rule stands down when the shell does something the suggested tool cannot: `grep -c`/`-o`/`-v`/`--type`, output piped into `sort`/`cut`/`wc`/`jq`/`awk`, `head -c` byte ranges, `find -printf`/`-prune`/`-exec`, and a `sed` range that is column-cut or batched with `echo` labels. A rule can add its own guard with `skipPattern`.
+- A tool is named once per command: `find . -name x` breaks the `find-files` and `find-any` rules but produces one correction.
+- A rule is taught, not nagged: the first note carries the usage hint, the next two name the rule only, and after `maxNotesPerRule` (default 3) the rule goes quiet for the rest of the session. The hits still count and `/toolsteer status` shows how many notes were skipped.
+- The UI notification fires once per rule per session; set `notifyEachCall` for one per flagged call. A refusal in `block` mode always notifies.
 - A rule whose suggested tool is not active never fires. At session start, and again on `/toolsteer reload`, the extension activates the missing tools (by default `grep`, `find`, `ls`) and notifies you when it does.
 - Read-only inline scripts pass: `python3 -m pytest`, `python3 script.py`, `node build.mjs`, `python3 -c "print(open('a').read())"`.
 
@@ -191,14 +197,16 @@ It is not on by default: `curl` against a localhost API is legitimate, and the l
 | `rules` | `[]` | Extra rules, evaluated before the built-in ones |
 | `allowPatterns` | `[]` | Regexes that let a matching command through untouched |
 | `allowMarker` | `"# td-allow"` | Escape-hatch prefix; `null` disables it |
-| `notify` | `true` | UI notification for each flagged call |
+| `notify` | `true` | UI notification when a rule first fires in a session |
+| `notifyEachCall` | `false` | Notify on every flagged call instead, not once per rule |
+| `maxNotesPerRule` | `3` | Notes a rule may add per session before it goes quiet; `0` is unlimited |
 | `notifyBypass` | `true` | UI notification when the marker is used, showing the reason |
 | `vetoHint` | `true` | Add the "a script may be better" advice to rewrite corrections |
 | `statusLine` | `true` | `🛡 N` flagged-call counter in the footer |
-| `systemPromptNudge` | `true` | Append the active rules and script policy to the system prompt |
+| `systemPromptNudge` | `true` | Append one line per tool plus the script policy to the system prompt |
 | `ensureSuggestedTools` | `true` | Activate missing tools that enabled rules point at |
 
-A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`) or `"detector": "interpreter-write"`. Unknown keys, invalid regexes and incomplete rules are reported as warnings and dropped; a broken config file never takes the session down.
+A user rule needs `tool`, `message` and either `pattern` (plus optional `flags`) or `"detector": "interpreter-write"`. An optional `skipPattern` switches the rule off when it matches the whole command, for shell shapes the tool cannot replace. Unknown keys, invalid regexes and incomplete rules are reported as warnings and dropped; a broken config file never takes the session down.
 
 ## Commands
 
@@ -233,13 +241,14 @@ src/matcher/          # detectors.ts, shell-tokenize.ts
 test/matcher.test.ts  # bun test
 ```
 
-The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/toolsteer` commands. One block is an invariant check against Pi's own tool schemas: every correction opens with the tool it suggests, and every parameter named in a hint exists in that tool's schema, so a renamed tool or parameter fails the suite instead of reaching the model.
+The suite opens with Oh My Pi's own bash-interceptor table ported with its expectations, so a regression against upstream shows up as a failing case. The rest covers the interpreter detector, shell segmentation edge cases including heredoc masking, the precision guards that skip a correction the tool cannot fulfil, the note budget and notification throttle, config merging, marker parsing, script advice, and the wiring: steer notes, `block` and `warn` modes, compound commands, marker bypasses with reasons, tool-availability gating, the system prompt nudge, and the `/toolsteer` commands. One block is an invariant check against Pi's own tool schemas: every correction opens with the tool it suggests, and every parameter named in a hint exists in that tool's schema, so a renamed tool or parameter fails the suite instead of reaching the model.
 
 ## Requirements and limits
 
 - Needs Pi with the `read`, `edit`, `write`, `grep`, `find`, `ls`, `bash` and `powershell` tools available; a rule only fires when its tool is active. `powershell` is Pi's Windows shell tool; it takes a `command` like `bash`, so the same rules inspect it.
 - Only tool calls whose input contains a `command` string are inspected, and only for the tools listed in `tools` (`bash` and `powershell` by default). Shell commands you type yourself are unaffected. A custom shell tool is not watched until you add its name to `tools`.
 - `steer` and `warn` never stop a command: its side effects happen, and only the correction follows.
-- At most four violations are reported per call.
+- At most four violations are reported per call, and a rule's note budget caps how often it repeats.
+- Steering is a correction, not a transcript: on a long exploration session the first note for a rule is the one that lands, which is why the budget exists.
 - `interp-script-write` is a heuristic scanner, not a shell interpreter; it looks for file-mutating calls in inline scripts.
 - A rule whose pattern matches the whole line can still fire on a heredoc-fed command that per-segment matching would have skipped (`grep x <<EOF`). Upstream has the same behaviour; `cat` does not.
