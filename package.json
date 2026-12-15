@@ -1,6 +1,6 @@
 {
   "name": "pi-toolsteer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Steers Pi's model away from shell commands that a built-in tool does better",
   "keywords": [
     "pi-package",
