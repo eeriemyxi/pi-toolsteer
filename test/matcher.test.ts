@@ -16,7 +16,9 @@ import { detectInterpreterWrite } from "../src/matcher/detectors.ts";
 import { commandCandidates, findViolation, findViolations, formatReason, formatSteerNote, isAllowed, stripAllowMarker } from "../src/matcher/index.ts";
 import { DEFAULT_RULES, type Rule, scriptAdvice, TOOL_HINTS } from "../src/rules/index.ts";
 
-const ALL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
+const ALL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash", "powershell"];
+/** Tools an optional package can add; a rule for one only fires while it is active. */
+const WEB_TOOLS = ["fetch_content", "web_search"];
 
 function suggested(command: string, tools: readonly string[] = ALL_TOOLS, rules = DEFAULT_RULES) {
 	return findViolation({ command, rules, availableTools: tools })?.tool;
@@ -287,6 +289,67 @@ describe("pi-only rules", () => {
 		expect(suggested("ls -la src")).toBe("ls");
 		// Not a listing: the output is consumed by another command.
 		expect(suggested("ls | wc -l")).not.toBe("ls");
+	});
+
+	it.each<[string, string | undefined]>([
+		// sed -n prints a range; read returns it with line numbers.
+		["sed -n 1,20p a.ts", "read"],
+		["sed -n '1,20p' a.ts", "read"],
+		["sed --quiet 1,20p a.ts", "read"],
+		["sed -n -e '/x/p' a.ts", "read"],
+		// An in-place edit stays an edit, including the clustered form.
+		["sed -i 's/a/b/' a.ts", "edit"],
+		["sed -in 's/a/b/' a.ts", "edit"],
+		["sed 's/a/b/' a.ts", undefined],
+		// A plain find/fd/locate lists paths, which is the find tool.
+		["find .", "find"],
+		["find src", "find"],
+		["fd src", "find"],
+		["locate sshd_config", "find"],
+		["find . -name '*.ts'", "find"],
+		["findmnt", undefined],
+		// tee writes a file from a pipe.
+		["echo x | tee log", "write"],
+		["printf hi | tee out.txt", "write"],
+		["sudo tee /etc/hosts", "write"],
+		["echo x | tee -a log", "write"],
+		// Discarding the output is not a file write.
+		["ls | tee /dev/null", undefined],
+		["ls | tee -a /dev/null", undefined],
+		["ls | tee", undefined],
+		// tree draws what ls reports.
+		["tree", "ls"],
+		["tree -L 2 src", "ls"],
+		["trees", undefined],
+		// Readers with no gain over read.
+		["bat src/index.ts", "read"],
+		["batcat package.json", "read"],
+		["nl -ba a.ts", "read"],
+		["tac log.txt", "read"],
+		["battery-level", undefined],
+		// Image viewers: read renders the file for the model.
+		["open photo.png", "read"],
+		["xdg-open shot.jpeg", "read"],
+		["feh *.png", "read"],
+		["chafa logo.webp", "read"],
+		["open main.ts", undefined],
+	])("%s -> %p", (command, tool) => {
+		expect(suggested(command)).toBe(tool);
+	});
+
+	it("only fires a web rule while its tool is active", () => {
+		const rules = [
+			{
+				id: "fetch-url",
+				tool: "fetch_content",
+				pattern: "^\\s*(?:curl|wget)\\s+(?![^\\n]*(?:-X|--request|-d|--data|-F|--form))[^\\n]*https?://",
+				message: "Use the `fetch_content` tool instead of curl/wget to read a page.",
+			},
+		];
+		expect(
+			findViolation({ command: "curl -s https://example.com", rules, availableTools: ["bash", ...WEB_TOOLS] })?.tool,
+		).toBe("fetch_content");
+		expect(findViolation({ command: "curl -s https://example.com", rules, availableTools: ["bash"] })).toBeUndefined();
 	});
 });
 

@@ -109,4 +109,55 @@ export const DEFAULT_RULES: readonly Rule[] = [
 		pattern: "^[ \\t]*ls(?:[ \\t]+-[-\\w]+)*(?:[ \\t]+[^|;&<>]*)?[ \\t]*$",
 		message: "Use the `ls` tool instead of `ls`. It lists a directory with sizes and respects .gitignore.",
 	},
+	// `tree` draws the same tree `ls` reports, without the sizes or the .gitignore handling.
+	{
+		id: "tree",
+		tool: "ls",
+		wholeCommandOnly: true,
+		pattern: "^[ \\t]*tree\\b",
+		message: "Use the `ls` tool instead of tree. It lists a directory with sizes and respects .gitignore.",
+	},
+	// `bat`, `nl` and `tac` are readers with no gain over `read`.
+	{
+		id: "read-file-ext",
+		tool: "read",
+		pattern: "^[ \\t]*(?:bat|batcat|nl|tac)\\b",
+		message: "Use the `read` tool instead of bat/nl/tac. It returns line-numbered content, paginates large files, and renders images.",
+	},
+	// Viewers that only make sense on a human's screen; `read` renders the image for the model.
+	{
+		id: "read-image",
+		tool: "read",
+		flags: "i",
+		pattern:
+			"^[ \\t]*(?:open|xdg-open|feh|eog|chafa|imgcat|display)\\b[^\\n]*\\.(?:png|jpe?g|gif|webp|bmp)\\b",
+		message: "Use the `read` tool to open an image - it renders the file for the model.",
+	},
+	// `sed -n` prints a range; `read` returns the same lines with line numbers. After `edit-sed`,
+	// so `sed -i` and friends stay an edit and only a quiet range read lands here.
+	{
+		id: "sed-read",
+		tool: "read",
+		pattern: "^[ \\t]*sed[ \\t]+(?:-[A-Za-z]*(?<![iI])n[A-Za-z]*\\b|--quiet\\b|--silent\\b)",
+		message:
+			"Use the `read` tool instead of sed -n. It takes `offset` and `limit`, so `read` on a range returns line numbers without printing the rest of the file.",
+	},
+	// A plain `find`/`fd`/`locate` lists paths, which is the `find` tool. After `find-files`, so
+	// a `-name`/`-type` search keeps its more specific message.
+	{
+		id: "find-any",
+		tool: "find",
+		pattern: "^[ \\t]*(?:find|fd|locate)\\b",
+		message:
+			"Use the `find` tool instead of find/fd. It takes a glob `pattern` plus optional `path`, respects .gitignore, and returns paths instead of shell-formatted hits.",
+	},
+	// `tee` writes a file from a pipe; `write` (or `edit` to append) does it with a diff.
+	{
+		id: "write-tee",
+		tool: "write",
+		pattern:
+			"(?:\\||^)[ \\t]*(?:sudo[ \\t]+)?tee[ \\t]+(?!-(?:[-a-z]*[ \\t]+)*\\/dev\\/null\\b)(?!(?:-[-a-z]*[ \\t]+)*\\/dev\\/null\\b)",
+		message:
+			"Use the `write` tool instead of tee. `write` replaces the whole file; for an append use `edit` to insert after the last line.",
+	},
 ];
