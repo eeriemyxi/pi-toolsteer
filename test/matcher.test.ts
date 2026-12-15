@@ -88,7 +88,8 @@ describe("oh-my-pi default rules (ported table)", () => {
 		// grep: standalone and first-stage searches block; stdin consumers do not.
 		["grep pattern path", "grep"],
 		["rg pattern src", "grep"],
-		["grep x file | wc -l", "grep"],
+		// Counting is shell work: pi's grep cannot count, so the rule stands down.
+		["grep x file | wc -l", undefined],
 		["printf 'x\\n' | grep x", undefined],
 		["tr -d '\\r' < input.log | grep -v '^ *foo'", undefined],
 		["printf 'x\\n' |\n # filter\n grep x", undefined],
@@ -353,6 +354,46 @@ describe("pi-only rules", () => {
 	});
 });
 
+describe("precision guards: a rule stands down where the tool cannot do the job", () => {
+	it.each<[string, string | undefined]>([
+		// grep/rg flags with no equivalent in pi's grep schema.
+		["grep -c 'name' README.md", undefined],
+		["rg -o 'foo' src", undefined],
+		["grep -vn foo src", undefined],
+		["rg -l foo src", "find"],
+		["rg --type ts foo", undefined],
+		// A pipe into a shell text tool transforms what the tool returns raw.
+		["grep -rn foo . | sort -u", undefined],
+		["cat src/index.ts | sort", undefined],
+		// Byte ranges are not line reads.
+		["head -c 200 image.bin", undefined],
+		["tail -c 100 log.txt", undefined],
+		// find's own traversal and formatting flags.
+		["find . -printf '%p\\n'", undefined],
+		["find . -prune -o -name x -print", undefined],
+		["find . -exec ls {} \\;", undefined],
+		// A column cut or a batched range read is shell work too.
+		["sed -n 5,9p CHANGELOG.md | cut -c1-60", undefined],
+		["sed -n 1,20p a.ts; echo ---; sed -n 30,40p b.ts", undefined],
+		["sed -n 1,20p a.ts; echo ---", undefined],
+		// The guards do not swallow the plain cases.
+		["grep -rn foo src", "grep"],
+		["rg -n foo src", "grep"],
+		["cat a.ts | head", "read"],
+		["head -n 20 a.ts", "read"],
+		["find . -name '*.ts'", "find"],
+		["sed -n 1,20p a.ts", "read"],
+		["sed -i 's/a/b/' a.ts", "edit"],
+	])("%s -> %p", (command, tool) => {
+		expect(suggested(command)).toBe(tool);
+	});
+
+	it("names a tool once per candidate when two rules agree", () => {
+		const violations = findViolations({ command: "find . -name '*.ts'", rules: DEFAULT_RULES, availableTools: ALL_TOOLS });
+		expect(violations.map((item) => item.ruleId)).toEqual(["find-files"]);
+	});
+});
+
 /**
  * The parameter sets of pi 1.10.0's tools, copied from `dist/core/tools/*.js`. A string the model
  * reads must not name a parameter this build does not accept, so the schema lives here as a
@@ -450,6 +491,13 @@ describe("tool names and parameters match pi", () => {
 		const shelled = detectInterpreterWrite('python3 -c "import subprocess; subprocess.run([\'ls\'])"');
 		expect(shelled?.tool).toBe("bash");
 		expect(messageTool(shelled?.message ?? "")).toBe("bash");
+	});
+
+	it("keeps every precision guard a valid regex", () => {
+		for (const rule of DEFAULT_RULES) {
+			if (!rule.skipPattern) continue;
+			expect(() => new RegExp(rule.skipPattern!)).not.toThrow();
+		}
 	});
 });
 
@@ -600,6 +648,34 @@ describe("config", () => {
 		const written = JSON.parse(readFileSync(join(dir, "toolsteer.json"), "utf8"));
 		expect(written).toEqual({ mode: "block", enabled: false });
 		expect(existsSync(join(dir, "toolsteer.json.tmp"))).toBe(false);
+	});
+
+	it("honors a rule's skipPattern and drops one that is not a regex", () => {
+		writeFileSync(
+			join(dir, "toolsteer.json"),
+			JSON.stringify({
+				rules: [
+					{ id: "no-cat", tool: "read", pattern: "^cat ", skipPattern: "\\bcached\\b", message: "Use `read`." },
+					{ id: "bad", tool: "read", pattern: "^x ", skipPattern: "([", message: "bad" },
+				],
+			}),
+		);
+		const loaded = loadConfig(dir, false);
+		expect(loaded.config.rules.map((rule) => rule.id)).toEqual(["no-cat"]);
+		expect(loaded.warnings.some((warning) => warning.includes("skipPattern"))).toBe(true);
+		const userRules = loaded.config.rules;
+		expect(findViolation({ command: "cat a.ts", rules: userRules, availableTools: ["read"] })).toBeDefined();
+		expect(findViolation({ command: "cat cached a.ts", rules: userRules, availableTools: ["read"] })).toBeUndefined();
+	});
+
+	it("validates maxNotesPerRule", () => {
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ maxNotesPerRule: -1 }));
+		const invalid = loadConfig(dir, false);
+		expect(invalid.config.maxNotesPerRule).toBe(3);
+		expect(invalid.warnings.some((warning) => warning.includes("maxNotesPerRule"))).toBe(true);
+
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ maxNotesPerRule: 1 }));
+		expect(loadConfig(dir, false).config.maxNotesPerRule).toBe(1);
 	});
 
 	it("reports invalid JSON and bad rules as warnings instead of throwing", () => {
@@ -796,6 +872,64 @@ describe("extension wiring", () => {
 		expect(notifications[0]).not.toContain("steered");
 	});
 
+	it("notes a rule three times, then leaves it out", async () => {
+		await load();
+		const notes: string[] = [];
+		const run = async (id: string, command: string) => {
+			await handlers.get("tool_call")!({ toolName: "bash", toolCallId: id, input: { command } }, makeCtx());
+			const result = await handlers.get("tool_result")!({
+				type: "tool_result",
+				toolName: "bash",
+				toolCallId: id,
+				input: { command },
+				content: [{ type: "text", text: "x" }],
+				details: undefined,
+				isError: false,
+			}, makeCtx());
+			notes.push(result ? result.content.map((item: any) => item.text).join("\n") : "");
+		};
+		for (const [index, id] of ["1", "2", "3", "4"].entries()) await run(id, `cat a${index}.ts`);
+		// First note teaches, the next two only name the rule, the fourth is budget-spent.
+		expect(notes[0]).toContain("offset`/`limit");
+		expect(notes[1]).toContain("[pi-toolsteer]");
+		expect(notes[1]).not.toContain("offset`/`limit");
+		expect(notes[2]).toContain("[pi-toolsteer]");
+		expect(notes[2]).not.toContain("offset`/`limit");
+		expect(notes[3]).not.toContain("[pi-toolsteer]");
+
+		// A different rule for the same tool: the rule is new, the hint is not.
+		await run("5", "sed -n 1,5p a.ts");
+		expect(notes[4]).toContain("rule sed-read");
+		expect(notes[4]).not.toContain("offset`/`limit");
+	});
+
+	it("keeps refusing every call in block mode, budget or not", async () => {
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ mode: "block" }));
+		await load();
+		for (const id of ["1", "2", "3", "4"]) {
+			const result = await handlers.get("tool_call")!(
+				{ toolName: "bash", toolCallId: id, input: { command: "cat a.ts" } },
+				makeCtx(),
+			);
+			expect(result.block).toBe(true);
+			expect(result.reason).toContain("offset`/`limit");
+		}
+	});
+
+	it("reports a rule once per session unless notifyEachCall is set", async () => {
+		await load();
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "1", input: { command: "cat a.ts" } }, makeCtx());
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "2", input: { command: "cat b.ts" } }, makeCtx());
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "3", input: { command: "grep x y" } }, makeCtx());
+		expect(notifications.length).toBe(2); // read-file once, search-text once
+
+		writeFileSync(join(dir, "toolsteer.json"), JSON.stringify({ notifyEachCall: true }));
+		await load();
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "4", input: { command: "cat a.ts" } }, makeCtx());
+		await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "5", input: { command: "cat b.ts" } }, makeCtx());
+		expect(notifications.length).toBe(2);
+	});
+
 	it("honors the allow marker by stripping it and running the command", async () => {
 		await load();
 		const input = { command: "# td-allow\ncat package.json" };
@@ -846,8 +980,8 @@ describe("extension wiring", () => {
 		await load();
 		activeTools = ["read", "bash", "edit", "write"];
 		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
-		expect(result.systemPrompt).toContain("`read` tool");
-		expect(result.systemPrompt).not.toContain("`grep` tool");
+		expect(result.systemPrompt).toContain("`read` instead of");
+		expect(result.systemPrompt).not.toContain("`grep`");
 	});
 
 	it("activates the tools the rules point at when they are missing", async () => {
@@ -903,6 +1037,16 @@ describe("extension wiring", () => {
 		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
 		expect(result.systemPrompt).toContain("run that file");
 		expect(result.systemPrompt).toContain("`# td-allow: why`");
+	});
+
+	it("writes one nudge line per tool and answers the rg habit", async () => {
+		await load();
+		const result = await handlers.get("before_agent_start")!({ type: "before_agent_start" }, makeCtx());
+		const bullets: string[] = result.systemPrompt.split("\n").filter((line: string) => line.startsWith("- `"));
+		expect(bullets.map((line) => /^- `([a-z_]+)`/.exec(line)?.[1])).toEqual(["edit", "find", "read", "grep", "write", "ls"]);
+		expect(result.systemPrompt).toContain("If the bash tool description suggests `rg -n`");
+		// The old form repeated one sentence per rule; the new one groups them by tool.
+		expect(result.systemPrompt).not.toContain("Use the `read` tool");
 	});
 
 	it("persists /toolsteer off and stops flagging", async () => {

@@ -134,6 +134,8 @@ export function findViolations(input: MatchInput): Violation[] {
 	const variants = commandVariants(command);
 	let wholeCandidates: string[] | undefined;
 	const violations: Violation[] = [];
+	/** A tool is only worth naming once per candidate: `find . -name x` breaks two find rules. */
+	const reported = new Set<string>();
 
 	for (const rule of input.rules) {
 		if (violations.length >= MAX_VIOLATIONS) break;
@@ -155,6 +157,9 @@ export function findViolations(input: MatchInput): Violation[] {
 		if (!input.availableTools.includes(rule.tool)) continue;
 		const regex = compile(rule.pattern, rule.flags);
 		if (!regex) continue;
+		// A rule that knows the shell does something the tool cannot gets out of the way.
+		const skip = compile(rule.skipPattern, undefined);
+		if (skip?.test(command)) continue;
 		const candidates = rule.wholeCommandOnly
 			? variants
 			: (wholeCandidates ??= commandCandidates(command));
@@ -168,9 +173,11 @@ export function findViolations(input: MatchInput): Violation[] {
 			// is the segment, and ties keep the earlier (broadest) candidate.
 			matched = matched === undefined || candidate.length < matched.length ? candidate : matched;
 		}
-		if (matched !== undefined) {
-			violations.push({ ruleId: rule.id, tool: rule.tool, message: rule.message, candidate: matched });
-		}
+		if (matched === undefined) continue;
+		const key = `${rule.tool}\u0000${matched}`;
+		if (reported.has(key)) continue;
+		reported.add(key);
+		violations.push({ ruleId: rule.id, tool: rule.tool, message: rule.message, candidate: matched });
 	}
 	return violations;
 }

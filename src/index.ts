@@ -20,33 +20,37 @@ function firstSentence(message: string): string {
 }
 
 /**
- * The bullet for one rule: its own opening sentence when that sentence names its tool, otherwise
- * the tool's usage hint. A detector rule can report a different tool per hit, and a user rule may
- * word its message freely, so the invariant is checked rather than assumed.
+ * The shell alternatives a tool replaces, read off its rule messages (`Use the `read` tool instead
+ * of cat/head/tail.`). Deriving them keeps the nudge in step with the rules instead of asking for
+ * a second hand-kept list.
  */
-function nudgeBullet(rule: Rule): string {
+function nudgeAlternatives(rule: Rule): string | undefined {
 	const sentence = firstSentence(rule.message);
-	const named = /^Use the `([a-z_]+)` tool/.exec(sentence)?.[1];
-	if (named === rule.tool) return sentence;
-	return TOOL_HINTS[rule.tool] ?? sentence;
+	const match = /^Use the `([a-z_]+)` tool instead of (.+?)\.$/.exec(sentence);
+	if (!match || match[1] !== rule.tool) return undefined;
+	return match[2].trim();
 }
 
-/** Built from the enabled rules and the active tool set, so it never names a tool that is off. */
+/**
+ * Built from the enabled rules and the active tool set, so it never names a tool that is off, and
+ * one line per tool: fifteen near-identical sentences taught the model about as much as six do,
+ * at twice the prompt cost.
+ */
 function buildNudge(
 	rules: readonly Rule[],
 	activeTools: readonly string[],
 	options: { mode: ToolsteerConfig["mode"]; allowMarker: string | null; vetoHint: boolean },
 ): string | undefined {
-	const seen = new Set<string>();
-	const bullets: string[] = [];
+	const alternatives = new Map<string, string[]>();
 	for (const rule of rules) {
 		if (!activeTools.includes(rule.tool)) continue;
-		const sentence = nudgeBullet(rule);
-		if (seen.has(sentence)) continue;
-		seen.add(sentence);
-		bullets.push(`- ${sentence}`);
+		const alt = nudgeAlternatives(rule);
+		if (!alt) continue;
+		const list = alternatives.get(rule.tool) ?? [];
+		if (!list.includes(alt)) list.push(alt);
+		alternatives.set(rule.tool, list);
 	}
-	if (bullets.length === 0) return undefined;
+	if (alternatives.size === 0) return undefined;
 
 	const consequence =
 		options.mode === "block"
@@ -58,9 +62,17 @@ function buildNudge(
 	const lines = [
 		"## Tool steering",
 		`Shell commands that duplicate a built-in tool ${consequence}:`,
-		...bullets,
-		"For a one-off change prefer the built-in tool — it leaves a reviewable diff.",
+		...[...alternatives.entries()].map(([tool, list]) => `- \`${tool}\` instead of ${list.join(", ")}`),
 	];
+	// The bash tool description an installed extension may add tells the model to search with
+	// `rg -n`; say plainly what the structured tool gives it for the same query.
+	if (alternatives.has("grep")) {
+		lines.push(
+			"If the bash tool description suggests `rg -n` for text search, the `grep` tool returns the same " +
+				"file, line and match with `glob`, `context` and `limit`, and without shell quoting.",
+		);
+	}
+	lines.push("For a one-off change prefer the built-in tool - it leaves a reviewable diff.");
 	if (options.vetoHint) {
 		lines.push(
 			"When the work is bulk, conditional or regex-shaped across many files, a script is the better " +
@@ -92,20 +104,59 @@ interface Stats {
 	flagged: number;
 	blocked: number;
 	allowed: number;
+	/** Rule hits this session that were counted but deliberately left without a note. */
+	suppressed: number;
 	byRule: Map<string, number>;
 	/** Commands that skipped the rules through the marker, newest last. */
 	bypassed: Bypass[];
 }
 
+/**
+ * Split the violations into the ones this call may still be told about, and the tools that get a
+ * usage hint. The first note for a rule carries the hint, later ones are the message alone, and
+ * after `maxNotesPerRule` the rule goes quiet: the hit still counts, but the model has heard it.
+ * A hint is per tool, not per rule: `read-file` and `sed-read` both point at `read`.
+ */
+function budgetNotes(
+	violations: readonly Violation[],
+	seen: Map<string, number>,
+	max: number,
+	hintedTools: Set<string>,
+): { notes: Violation[]; hinted: Set<string> } {
+	const notes: Violation[] = [];
+	const hinted = new Set<string>();
+	for (const violation of violations) {
+		const count = (seen.get(violation.ruleId) ?? 0) + 1;
+		seen.set(violation.ruleId, count);
+		if (max > 0 && count > max) continue;
+		notes.push(violation);
+		if (hintedTools.has(violation.tool)) continue;
+		hintedTools.add(violation.tool);
+		hinted.add(violation.tool);
+	}
+	return { notes, hinted };
+}
+
+/** The hints for a note: only the tools being named for the first time in this session. */
+function hintsFor(tools: ReadonlySet<string>): Record<string, string> {
+	const hints: Record<string, string> = {};
+	for (const tool of tools) if (TOOL_HINTS[tool]) hints[tool] = TOOL_HINTS[tool] as string;
+	return hints;
+}
+
 export default function piToolSteer(pi: ExtensionAPI): void {
 	let loaded: LoadedConfig = loadConfig(process.cwd(), false);
-	const stats: Stats = { flagged: 0, blocked: 0, allowed: 0, byRule: new Map(), bypassed: [] };
+	const stats: Stats = { flagged: 0, blocked: 0, allowed: 0, suppressed: 0, byRule: new Map(), bypassed: [] };
 	/**
 	 * Flagged calls waiting for their result, so `steer` can attach the correction to the output
 	 * the model is about to read. Keyed by tool call id: parallel calls stay separate. A compound
 	 * command keeps every rule it broke, so `sed -i … && cat …` is corrected for both.
 	 */
-	const pending = new Map<string, { violations: Violation[]; footer?: string }>();
+	const pending = new Map<string, { violations: Violation[]; footer?: string; hints: Record<string, string> }>();
+	/** Notes already added per rule this session, tools already hinted, and rules already reported. */
+	const noteCount = new Map<string, number>();
+	const hintedTools = new Set<string>();
+	const reported = new Set<string>();
 
 	const reload = (cwd: string, projectTrusted: boolean): void => {
 		loaded = loadConfig(cwd, projectTrusted);
@@ -118,8 +169,18 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 
 	const report = (ctx: ExtensionContext, violations: readonly Violation[]): void => {
 		if (!loaded.config.notify || !ctx.hasUI) return;
+		// A refusal is news every time; a repeated steer is not. One toast per rule per session
+		// unless the user asks for each call.
+		const announce = loaded.config.notifyEachCall || loaded.config.mode === "block"
+			? violations
+			: violations.filter((item) => {
+					if (reported.has(item.ruleId)) return false;
+					reported.add(item.ruleId);
+					return true;
+				});
+		if (announce.length === 0) return;
 		const verb = loaded.config.mode === "block" ? "blocked" : loaded.config.mode === "warn" ? "warned" : "steered";
-		const rules = violations.map((item) => `${item.ruleId} → ${item.tool}`).join(", ");
+		const rules = announce.map((item) => `${item.ruleId} → ${item.tool}`).join(", ");
 		ctx.ui.notify(`pi-toolsteer: ${verb} ${rules}`, "warning");
 	};
 
@@ -146,6 +207,9 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (_event, ctx) => {
 		reload(ctx.cwd, ctx.isProjectTrusted());
+		noteCount.clear();
+		hintedTools.clear();
+		reported.clear();
 		activateForUi(ctx);
 		renderStatus(ctx);
 		if (ctx.hasUI) {
@@ -226,9 +290,15 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 			return { block: true, reason: formatReason(violations, TOOL_HINTS, footer) };
 		}
 		if (config.mode === "steer") {
-			// The command runs; the note rides along with the output it produces.
+			const { notes, hinted } = budgetNotes(violations, noteCount, config.maxNotesPerRule, hintedTools);
+			stats.suppressed += violations.length - notes.length;
+			if (notes.length === 0) return;
+			// The script advice belongs to a first correction; a repeat note is one line.
+			const noteFooter = notes.some((item) => SCRIPT_RULES.has(item.ruleId) && hinted.has(item.tool))
+				? footer
+				: undefined;
 			if (pending.size > 64) pending.clear();
-			pending.set(event.toolCallId, { violations, footer });
+			pending.set(event.toolCallId, { violations: notes, footer: noteFooter, hints: hintsFor(hinted) });
 		}
 		return;
 	});
@@ -238,7 +308,7 @@ export default function piToolSteer(pi: ExtensionAPI): void {
 		const flagged = pending.get(event.toolCallId);
 		if (!flagged) return;
 		pending.delete(event.toolCallId);
-		const note = formatSteerNote(flagged.violations, TOOL_HINTS, flagged.footer);
+		const note = formatSteerNote(flagged.violations, flagged.hints, flagged.footer);
 		return {
 			content: [...event.content, { type: "text", text: `\n\n${note}` }],
 			// Passing `content` without this would drop a tool's structured output.
@@ -339,7 +409,7 @@ function describeStatus(loaded: LoadedConfig, stats: Stats, activeTools: readonl
 		`pi-toolsteer: ${config.enabled ? "ON" : "OFF"} (mode=${config.mode}, ${loaded.rules.length} rules)`,
 		`shell tools watched: ${config.tools.join(", ")} — active now: ${activeTools.join(", ") || "none"}`,
 		`flagged this session: ${stats.flagged}${flagged.length > 0 ? ` (${flagged.map(([id, n]) => `${id}×${n}`).join(", ")})` : ""}` +
-			(config.mode === "block" ? `, refused: ${stats.blocked}` : ", all commands ran"),
+			(config.mode === "block" ? `, refused: ${stats.blocked}` : `, notes skipped: ${stats.suppressed}`),
 		`allowed by allowPatterns: ${stats.allowed}`,
 		`config: ${describeFiles(loaded)}`,
 	];

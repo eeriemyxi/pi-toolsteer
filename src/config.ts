@@ -38,6 +38,16 @@ export interface ToolsteerConfig {
 	allowMarker: string | null;
 	/** Show a UI notification each time a call is flagged. */
 	notify: boolean;
+	/**
+	 * Notify on every flagged call. Off by default: each rule notifies once per session, since a
+	 * repeated toast for a habit the model already ignored only gets in the user's way.
+	 */
+	notifyEachCall: boolean;
+	/**
+	 * Notes a single rule may add per session: the first carries the usage hint, later ones are one
+	 * line, and nothing is added once the budget is spent. Hits are still counted. `0` is unlimited.
+	 */
+	maxNotesPerRule: number;
 	/** Show a UI notification when a command bypasses the rules with `allowMarker`. */
 	notifyBypass: boolean;
 	/**
@@ -66,6 +76,8 @@ export const DEFAULT_CONFIG: ToolsteerConfig = {
 	allowPatterns: [],
 	allowMarker: "# td-allow",
 	notify: true,
+	notifyEachCall: false,
+	maxNotesPerRule: 3,
 	notifyBypass: true,
 	vetoHint: true,
 	statusLine: true,
@@ -119,7 +131,7 @@ function readJsonFile(path: string): { value?: Record<string, unknown>; state: C
 	}
 }
 
-const RULE_KEYS = new Set(["id", "tool", "pattern", "flags", "detector", "message"]);
+const RULE_KEYS = new Set(["id", "tool", "pattern", "flags", "detector", "skipPattern", "message"]);
 
 /** Validate user-supplied rules; a bad rule is dropped with a warning instead of breaking the session. */
 function normalizeRules(raw: unknown, origin: string, warnings: string[]): Rule[] {
@@ -142,6 +154,7 @@ function normalizeRules(raw: unknown, origin: string, warnings: string[]): Rule[
 		const message = typeof entry.message === "string" ? entry.message.trim() : "";
 		const pattern = typeof entry.pattern === "string" ? entry.pattern : undefined;
 		const detector = typeof entry.detector === "string" ? entry.detector : undefined;
+		const skipPattern = typeof entry.skipPattern === "string" ? entry.skipPattern : undefined;
 		if (!tool || !message) {
 			warnings.push(`${where} needs both "tool" and "message"`);
 			return;
@@ -158,6 +171,14 @@ function normalizeRules(raw: unknown, origin: string, warnings: string[]): Rule[
 				return;
 			}
 		}
+		if (skipPattern) {
+			try {
+				new RegExp(skipPattern);
+			} catch (error) {
+				warnings.push(`${where} has an invalid skipPattern: ${error instanceof Error ? error.message : String(error)}`);
+				return;
+			}
+		}
 		const rule: Rule = {
 			id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `user-rule-${index + 1}`,
 			tool,
@@ -165,6 +186,7 @@ function normalizeRules(raw: unknown, origin: string, warnings: string[]): Rule[
 		};
 		if (pattern) rule.pattern = pattern;
 		if (typeof entry.flags === "string") rule.flags = entry.flags;
+		if (skipPattern) rule.skipPattern = skipPattern;
 		if (detector === "interpreter-write") rule.detector = detector;
 		rules.push(rule);
 	});
@@ -191,6 +213,7 @@ function applyFile(
 	if (raw.mode === "steer" || raw.mode === "warn" || raw.mode === "block") target.mode = raw.mode;
 	if (typeof raw.allowMarker === "string" || raw.allowMarker === null) target.allowMarker = raw.allowMarker;
 	if (typeof raw.notify === "boolean") target.notify = raw.notify;
+	if (typeof raw.notifyEachCall === "boolean") target.notifyEachCall = raw.notifyEachCall;
 	if (typeof raw.notifyBypass === "boolean") target.notifyBypass = raw.notifyBypass;
 	if (typeof raw.vetoHint === "boolean") target.vetoHint = raw.vetoHint;
 	if (typeof raw.statusLine === "boolean") target.statusLine = raw.statusLine;
@@ -199,6 +222,14 @@ function applyFile(
 
 	const tools = stringArray(raw.tools, "tools", origin, warnings);
 	if (tools) target.tools = tools;
+
+	if (raw.maxNotesPerRule !== undefined) {
+		if (Number.isInteger(raw.maxNotesPerRule) && (raw.maxNotesPerRule as number) >= 0) {
+			target.maxNotesPerRule = raw.maxNotesPerRule as number;
+		} else {
+			warnings.push(`${origin}: "maxNotesPerRule" must be a whole number of notes, 0 for no limit`);
+		}
+	}
 
 	const disableRules = stringArray(raw.disableRules, "disableRules", origin, warnings);
 	if (disableRules) target.disableRules = [...target.disableRules, ...disableRules];

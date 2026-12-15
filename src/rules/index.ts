@@ -26,6 +26,12 @@ export interface Rule {
 	 * segments. For rules whose tool cannot feed a pipe: `ls | wc -l` needs the shell.
 	 */
 	wholeCommandOnly?: boolean;
+	/**
+	 * Regex that turns this rule off for a command: the shell feature it depends on cannot be
+	 * reproduced by the suggested tool, so the correction would be wrong. Tested against the
+	 * whole command, never against a single segment.
+	 */
+	skipPattern?: string;
 	/** One-line explanation used as the block reason. */
 	message: string;
 }
@@ -75,8 +81,28 @@ export function scriptAdvice(marker: string | null): string {
 }
 
 /**
- * Rules specific to Pi, then the Oh My Pi port (patterns unchanged), then Pi-only additions
- * that have no upstream equivalent.
+ * Precision guards for rules that came from Oh My Pi. Their patterns stay byte-identical to
+ * upstream (their test table still describes them); these extra regexes switch a rule off where a
+ * shell flag or a downstream filter does something the tool cannot do, which is the difference
+ * between a useful correction and a wrong one.
+ */
+const PI_SKIP_PATTERNS: Record<string, string> = {
+	// `grep -c`/`-o`/`-v`/`-L` and `--type` have no equivalent; a pipe into a shell text tool
+	// transforms output the tool returns raw.
+	"search-text":
+		"\\b(?:grep|rg|ripgrep|ag|ack)\\b[^|;&\\n]*(?:\\s-[A-Za-z]*[covL][A-Za-z]*\\b|--type\\b)" +
+		"|\\b(?:grep|rg|ripgrep|ag|ack)\\b[^|;&\\n]*\\|\\s*(?:cut|sort|uniq|wc|awk|tr|jq|column|xargs)\\b",
+	// `head -c`/`tail -c` read bytes, and a pipe into a text tool is not a plain read.
+	"read-file":
+		"\\b(?:cat|head|tail|less|more)\\b[^|;&\\n]*\\|\\s*(?:cut|sort|uniq|wc|awk|tr|jq|column|xargs)\\b" +
+		"|\\b(?:head|tail)\\s+-[A-Za-z]*c\\b",
+	// `-printf`, `-prune` and `-exec` are find's own output and traversal controls.
+	"find-files": "\\b(?:find|fd|locate)\\b[^|;&\\n]*(?:-printf|-prune|-exec)\\b",
+};
+
+/**
+ * Rules specific to Pi, then the Oh My Pi port (patterns unchanged, with the Pi-only precision
+ * guards above), then Pi-only additions that have no upstream equivalent.
  */
 export const DEFAULT_RULES: readonly Rule[] = [
 	// --- interpreter scripts that mutate files ------------------------------------------------
@@ -98,7 +124,10 @@ export const DEFAULT_RULES: readonly Rule[] = [
 	},
 
 	// --- Oh My Pi port ------------------------------------------------------------------------
-	...OMP_RULES,
+	...OMP_RULES.map((rule) => {
+		const skipPattern = PI_SKIP_PATTERNS[rule.id];
+		return skipPattern ? { ...rule, skipPattern } : rule;
+	}),
 
 	// --- Pi-only additions --------------------------------------------------------------------
 	// A bare listing has a better renderer than raw `ls` output.
@@ -134,11 +163,16 @@ export const DEFAULT_RULES: readonly Rule[] = [
 		message: "Use the `read` tool to open an image - it renders the file for the model.",
 	},
 	// `sed -n` prints a range; `read` returns the same lines with line numbers. After `edit-sed`,
-	// so `sed -i` and friends stay an edit and only a quiet range read lands here.
+	// so `sed -i` and friends stay an edit and only a quiet range read lands here. A range cut
+	// to columns or batched with `echo` labels stays shell work.
 	{
 		id: "sed-read",
 		tool: "read",
 		pattern: "^[ \\t]*sed[ \\t]+(?:-[A-Za-z]*(?<![iI])n[A-Za-z]*\\b|--quiet\\b|--silent\\b)",
+		skipPattern:
+			"\\bsed\\b[^|;&\\n]*\\|\\s*(?:cut|fold|awk|tr|tail)\\b" +
+			"|\\bsed\\b[^|;&\\n]*;\\s*(?:echo|printf)\\b" +
+			"|\\bsed\\b[^|;&\\n]*;[^|;&\\n]*\\bsed\\b",
 		message:
 			"Use the `read` tool instead of sed -n. It takes `offset` and `limit`, so `read` on a range returns line numbers without printing the rest of the file.",
 	},
@@ -148,6 +182,7 @@ export const DEFAULT_RULES: readonly Rule[] = [
 		id: "find-any",
 		tool: "find",
 		pattern: "^[ \\t]*(?:find|fd|locate)\\b",
+		skipPattern: PI_SKIP_PATTERNS["find-files"],
 		message:
 			"Use the `find` tool instead of find/fd. It takes a glob `pattern` plus optional `path`, respects .gitignore, and returns paths instead of shell-formatted hits.",
 	},
